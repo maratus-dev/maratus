@@ -1,0 +1,340 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# REES46 multi-category store, Oct 2019 - Apr 2020: views, carts and purchases of ~15 million users.
+# Tables are made by bench/rees46/prepare.py; the data itself stays outside the repository.
+name: rees46
+
+tables:
+  users: {key: user_id}
+  products: {key: product_id}
+  # the same products in a second role: the product a user saw first (first touch)
+  first_products: {table: products, key: product_id}
+
+# A user's life starts on the day they are first seen.
+entity: {table: users, key: user_id, anchor: first_seen, joins: {first_products: first_product_id}}
+
+facts:
+  events: {table: events, date: event_time, entity: user_id, joins: {products: product_id}}
+  purchases: {table: purchases, date: event_time, entity: user_id, joins: {products: product_id}}
+  # one row per user, dated by the first visit: the size of a cohort
+  users: {table: users, date: first_seen, entity: user_id}
+
+dimensions:
+  category: {table: products, expr: category, description: first level of the product's category}
+  brand: {table: products, expr: brand}
+  first_category: {table: first_products, expr: category, description: category of the first product a user saw}
+  first_brand: {table: first_products, expr: brand}
+  session: {table: purchases, expr: user_session, description: a session's purchases are one order}
+  orders_d30: {measure: orders@D30, description: orders in the user's first 30 days}
+  visit: {table: events, expr: user_session, description: the session of an event}
+  product: {table: events, expr: product_id, description: the product of an event}
+  visit_carts: {measure: carts, per: visit, description: carts in the same session}
+  visit_purchases: {measure: purchase_events, per: visit, description: purchases in the same session}
+
+measures:
+  revenue: {fact: purchases, agg: sum, expr: price}
+  items: {fact: purchases, agg: count}
+  orders: {fact: purchases, agg: count_distinct, expr: user_session, description: purchases in one session are one order}
+  buyers: {fact: purchases, agg: count_distinct, expr: user_id}
+  views: {fact: events, agg: count, where: "event_type = 'view'"}
+  carts: {fact: events, agg: count, where: "event_type = 'cart'"}
+  purchase_events: {fact: events, agg: count, where: "event_type = 'purchase'"}
+  visitors: {fact: events, agg: count_distinct, expr: user_id}
+  new_users: {fact: users, agg: count}
+  aov: {expr: "revenue / nullif(orders, 0)"}
+  arpu: {expr: "revenue / nullif(new_users, 0)"}
+  conversion: {expr: "buyers / nullif(new_users, 0)", description: share of a cohort that bought}
+  cart_rate: {expr: "carts / nullif(views, 0)"}
+  viewers: {fact: events, agg: count_distinct, expr: user_id, where: "event_type = 'view'"}
+  sessions: {fact: events, agg: count_distinct, expr: user_session}
+  view_to_buy: {expr: "buyers / nullif(viewers, 0)", description: share of viewers who bought}
+  arppu: {expr: "revenue / nullif(buyers, 0)"}
+  items_per_order: {expr: "items / nullif(orders, 0)"}
+  whale_share: {expr: "1 - revenue@no_whales / nullif(revenue, 0)", description: share of revenue from the top 1 % of buyers}
+  days_to_first_purchase: {fact: users, agg: avg, expr: "date_diff('day', first_seen, first_purchase)"}
+  session_conversion: {expr: "orders / nullif(sessions, 0)", description: share of sessions with a purchase}
+  order_value_median: {agg: median, of: revenue, per: session, description: median order (an order is a session's purchases)}
+  category_share: {expr: "revenue / nullif(revenue@total(category), 0)", description: share of a category in the revenue of its row}
+  repeat_buyer_share: {expr: "buyers@D30@share(repeat_d30)", description: share of the buyers of 30 days with two orders or more}
+
+# view -> cart -> purchase within a day, per user and per session
+funnels:
+  purchase:
+    fact: events
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  session_purchase:
+    fact: events
+    per: visit
+    within: 2 hours
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  # the same product viewed, carted and bought
+  product_purchase:
+    fact: events
+    hold: product
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  # bought straight from the cart (no other view between the cart and the purchase), and how long it took
+  straight_purchase:
+    fact: events
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+    exclude: {looked_again: {where: "event_type = 'view'", between: [carted, bought]}}
+    times: {hours_to_buy: {agg: median, unit: hours}, minutes_to_cart: {agg: avg, to: carted, unit: minutes}}
+
+modifiers:
+  electronics: {filters: {category: electronics}}
+  apple: {filters: {brand: apple}}
+  came_for_electronics: {filters: {first_category: electronics}}
+  no_whales: {trim: {measure: revenue, drop_above: 0.99}}
+  repeat_d30: {where: "{orders_d30} >= 2", description: users with two orders or more in their first 30 days}
+  abandoned: {where: "{visit_carts} >= 1 AND {visit_purchases} = 0", description: sessions with a cart and no purchase}
+
+# The requests of reconcile.py, each next to the same rows written by hand on the raw tables (as_of 2020-04-30).
+# reconcile.py runs the hand-written queries once in DuckDB and the engine on every database;
+# `python -m maratus reconcile model.yaml ../data/rees46/rees46.duckdb` runs both in DuckDB.
+controls:
+  funnel_january:
+    # view -> cart -> purchase within a day, users whose view in January started it; by hand with ASOF joins (the
+    # engine finds the next step with a window function), a user's furthest step over all their January views
+    request: {"measures": ["purchase.viewed", "purchase.carted", "purchase.bought"], "period": ["2020-01-01", "2020-01-31"]}
+    sql: |
+      WITH e AS (SELECT user_id AS k, event_time AS t, event_type AS y FROM events
+                 WHERE event_time >= DATE '2020-01-01' AND event_time < DATE '2020-02-02'),
+           v AS (SELECT k, t FROM e WHERE y = 'view' AND CAST(t AS DATE) <= DATE '2020-01-31'),
+           c AS (SELECT k, t FROM e WHERE y = 'cart'),
+           p AS (SELECT k, t FROM e WHERE y = 'purchase'),
+           s2 AS (SELECT v.k, v.t AS t1, c.t AS t2 FROM v ASOF LEFT JOIN c ON v.k = c.k AND c.t >= v.t),
+           s3 AS (SELECT s2.*, p.t AS t3 FROM s2 ASOF LEFT JOIN p ON s2.k = p.k AND p.t >= s2.t2),
+           b AS (SELECT k, max(1 + CASE WHEN t2 <= t1 + INTERVAL 1 DAY THEN 1 ELSE 0 END
+                               + CASE WHEN t3 <= t1 + INTERVAL 1 DAY THEN 1 ELSE 0 END) AS lvl FROM s3 GROUP BY k)
+      SELECT count(*), count(*) FILTER (WHERE lvl >= 2), count(*) FILTER (WHERE lvl >= 3) FROM b
+  funnel_straight_january:
+    # the funnel of January with no other view between the cart and the purchase, and the times it took: the next view
+    # after the cart by an ASOF join, the times on the path of each user's best start
+    request: {"measures": ["straight_purchase.viewed", "straight_purchase.carted", "straight_purchase.bought",
+                           "straight_purchase.hours_to_buy", "straight_purchase.minutes_to_cart"], "period": ["2020-01-01", "2020-01-31"]}
+    tolerance: 0.000001
+    sql: |
+      WITH e AS (SELECT user_id AS k, event_time AS t, event_type AS y FROM events
+                 WHERE event_time >= DATE '2020-01-01' AND event_time < DATE '2020-02-02'),
+           v AS (SELECT k, t FROM e WHERE y = 'view' AND CAST(t AS DATE) <= DATE '2020-01-31'),
+           vv AS (SELECT k, t FROM e WHERE y = 'view'),
+           c AS (SELECT k, t FROM e WHERE y = 'cart'),
+           p AS (SELECT k, t FROM e WHERE y = 'purchase'),
+           s2 AS (SELECT v.k, v.t AS t1, c.t AS t2 FROM v ASOF LEFT JOIN c ON v.k = c.k AND c.t >= v.t),
+           s3 AS (SELECT s2.*, p.t AS t3 FROM s2 ASOF LEFT JOIN p ON s2.k = p.k AND p.t >= s2.t2),
+           x AS (SELECT s3.*, vv.t AS nv FROM s3 ASOF LEFT JOIN vv ON s3.k = vv.k AND vv.t > s3.t2),
+           l AS (SELECT *, 1 + CASE WHEN t2 <= t1 + INTERVAL 1 DAY THEN 1 ELSE 0 END
+                             + CASE WHEN t3 <= t1 + INTERVAL 1 DAY AND (nv IS NULL OR nv >= t3) THEN 1 ELSE 0 END AS lvl FROM x),
+           b AS (SELECT * FROM l QUALIFY row_number() OVER (PARTITION BY k ORDER BY lvl DESC, t1) = 1)
+      SELECT count(*), count(*) FILTER (WHERE lvl >= 2), count(*) FILTER (WHERE lvl >= 3),
+             median(epoch(t3 - t1) / 3600) FILTER (WHERE lvl >= 3), avg(epoch(t2 - t1) / 60) FILTER (WHERE lvl >= 2) FROM b
+  funnel_same_product_january:
+    # the same funnel holding the product: a view, a cart and a purchase of one product; the ASOF joins match the product too
+    request: {"measures": ["product_purchase.viewed", "product_purchase.carted", "product_purchase.bought"], "period": ["2020-01-01", "2020-01-31"]}
+    sql: |
+      WITH e AS (SELECT user_id AS k, product_id AS h, event_time AS t, event_type AS y FROM events
+                 WHERE event_time >= DATE '2020-01-01' AND event_time < DATE '2020-02-02' AND product_id IS NOT NULL),
+           v AS (SELECT k, h, t FROM e WHERE y = 'view' AND CAST(t AS DATE) <= DATE '2020-01-31'),
+           c AS (SELECT k, h, t FROM e WHERE y = 'cart'),
+           p AS (SELECT k, h, t FROM e WHERE y = 'purchase'),
+           s2 AS (SELECT v.k, v.h, v.t AS t1, c.t AS t2 FROM v ASOF LEFT JOIN c ON v.k = c.k AND v.h = c.h AND c.t >= v.t),
+           s3 AS (SELECT s2.*, p.t AS t3 FROM s2 ASOF LEFT JOIN p ON s2.k = p.k AND s2.h = p.h AND p.t >= s2.t2),
+           b AS (SELECT k, max(1 + CASE WHEN t2 <= t1 + INTERVAL 1 DAY THEN 1 ELSE 0 END
+                               + CASE WHEN t3 <= t1 + INTERVAL 1 DAY THEN 1 ELSE 0 END) AS lvl FROM s3 GROUP BY k)
+      SELECT count(*), count(*) FILTER (WHERE lvl >= 2), count(*) FILTER (WHERE lvl >= 3) FROM b
+  abandoned_carts_january:
+    # sessions with a cart and no purchase, among the sessions of January (a session counted over all its events up to as_of)
+    request: {"measures": ["sessions", "sessions@abandoned"], "by": ["month"], "period": ["2020-01-01", "2020-01-31"]}
+    sql: |
+      WITH s AS (SELECT user_session, count(*) FILTER (WHERE event_type = 'cart') AS c, count(*) FILTER (WHERE event_type = 'purchase') AS p
+                 FROM events WHERE CAST(event_time AS DATE) <= DATE '2020-04-30' AND user_session IS NOT NULL GROUP BY 1)
+      SELECT CAST(date_trunc('month', e.event_time) AS DATE), count(DISTINCT e.user_session),
+             count(DISTINCT e.user_session) FILTER (WHERE s.c >= 1 AND s.p = 0)
+      FROM events e LEFT JOIN s USING (user_session)
+      WHERE CAST(e.event_time AS DATE) BETWEEN DATE '2020-01-01' AND DATE '2020-01-31' GROUP BY 1
+  orders_by_month:
+    # orders by month
+    request: {"measures": ["revenue", "items", "orders", "buyers", "aov"], "by": ["month"]}
+    sql: |
+      SELECT CAST(date_trunc('month', event_time) AS DATE), sum(price), count(*), count(DISTINCT user_session),
+             count(DISTINCT user_id), sum(price) / nullif(count(DISTINCT user_session), 0)
+      FROM purchases GROUP BY 1
+  funnel_by_category_january:
+    # funnel by category, January
+    request: {"measures": ["views", "carts", "cart_rate"], "by": ["category"], "period": ["2020-01-01", "2020-01-31"]}
+    sql: |
+      SELECT p.category, count(*) FILTER (WHERE e.event_type = 'view'), count(*) FILTER (WHERE e.event_type = 'cart'),
+             count(*) FILTER (WHERE e.event_type = 'cart') / nullif(count(*) FILTER (WHERE e.event_type = 'view'), 0)
+      FROM events e LEFT JOIN products p ON p.product_id = e.product_id
+      WHERE e.event_type IN ('view', 'cart') AND CAST(e.event_time AS DATE) BETWEEN DATE '2020-01-01' AND DATE '2020-01-31'
+      GROUP BY 1
+  cohorts_first_7_days:
+    # cohorts: first 7 days
+    request: {"measures": ["new_users@D7", "arpu@D7", "conversion@D7"], "by": ["cohort_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen, CAST(date_trunc('month', first_seen) AS DATE) AS m FROM users
+                  WHERE first_seen <= DATE '2020-04-30' - 6),
+           r AS (SELECT u.m, sum(p.price) AS rev, count(DISTINCT p.user_id) AS buyers FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) BETWEEN u.first_seen AND u.first_seen + 6 GROUP BY 1),
+           n AS (SELECT m, count(*) AS n FROM u GROUP BY 1)
+      SELECT n.m, n.n, coalesce(r.rev, 0) / nullif(n.n, 0), coalesce(r.buyers, 0) / nullif(n.n, 0)
+      FROM n LEFT JOIN r USING (m)
+  retention_day_30_or_later:
+    # unbounded retention: users of a cohort old enough for their 30th day (day 29 of life) who bought on it or later, up to as_of
+    request: {"measures": ["new_users@DAY29+", "buyers@DAY29+", "conversion@DAY29+"], "by": ["cohort_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen, CAST(date_trunc('month', first_seen) AS DATE) AS m FROM users
+                  WHERE first_seen <= DATE '2020-04-30' - 29),
+           b AS (SELECT u.m, count(DISTINCT p.user_id) AS n FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) >= u.first_seen + 29 AND CAST(p.event_time AS DATE) <= DATE '2020-04-30' GROUP BY 1),
+           n AS (SELECT m, count(*) AS n FROM u GROUP BY 1)
+      SELECT n.m, n.n, coalesce(b.n, 0), coalesce(b.n, 0) / nullif(n.n, 0) FROM n LEFT JOIN b USING (m)
+  cohorts_1_of_buyers_trimmed:
+    # cohorts: 1% of buyers trimmed
+    request: {"measures": ["arpu@D7@no_whales"], "by": ["cohort_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen, CAST(date_trunc('month', first_seen) AS DATE) AS m FROM users
+                  WHERE first_seen <= DATE '2020-04-30' - 6),
+           r AS (SELECT u.m, p.user_id, p.price FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) BETWEEN u.first_seen AND u.first_seen + 6),
+           s AS (SELECT m, user_id, sum(price) AS score FROM r GROUP BY 1, 2 HAVING sum(price) IS NOT NULL),
+           o AS (SELECT s.m, s.user_id FROM s JOIN (SELECT m, quantile_cont(score, 0.99) AS q FROM s GROUP BY m) t USING (m)
+                 WHERE s.score > t.q),
+           rev AS (SELECT r.m, sum(r.price) AS rev FROM r LEFT JOIN o USING (m, user_id) WHERE o.user_id IS NULL GROUP BY 1),
+           n AS (SELECT u.m, count(*) AS n FROM u LEFT JOIN o USING (m, user_id) WHERE o.user_id IS NULL GROUP BY 1)
+      SELECT n.m, coalesce(rev.rev, 0) / nullif(n.n, 0) FROM n LEFT JOIN rev USING (m)
+  electronics_in_the_first_30_days_by_the_first_category_seen:
+    # electronics in the first 30 days, by the first category seen
+    request: {"measures": ["revenue@D30@electronics"], "by": ["cohort_month", "first_category"], "as_of": "2020-04-30"}
+    sql: |
+      SELECT CAST(date_trunc('month', u.first_seen) AS DATE), fp.category, sum(p.price)
+      FROM purchases p JOIN users u ON u.user_id = p.user_id JOIN products pr ON pr.product_id = p.product_id
+           LEFT JOIN products fp ON fp.product_id = u.first_product_id
+      WHERE pr.category = 'electronics' AND u.first_seen <= DATE '2020-04-30' - 29
+        AND CAST(p.event_time AS DATE) BETWEEN u.first_seen AND u.first_seen + 29
+      GROUP BY 1, 2
+  users_who_came_for_electronics:
+    # users who came for electronics
+    request: {"measures": ["new_users@D30@came_for_electronics", "arpu@D30@came_for_electronics"], "by": ["cohort_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT u.user_id, u.first_seen, CAST(date_trunc('month', u.first_seen) AS DATE) AS m
+                  FROM users u JOIN products fp ON fp.product_id = u.first_product_id
+                  WHERE fp.category = 'electronics' AND u.first_seen <= DATE '2020-04-30' - 29),
+           r AS (SELECT u.m, sum(p.price) AS rev FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) BETWEEN u.first_seen AND u.first_seen + 29 GROUP BY 1),
+           n AS (SELECT m, count(*) AS n FROM u GROUP BY 1)
+      SELECT n.m, n.n, coalesce(r.rev, 0) / nullif(n.n, 0) FROM n LEFT JOIN r USING (m)
+  share_of_apple_in_revenue:
+    # share of apple in revenue
+    request: {"measures": ["revenue@apple", "revenue@share(apple)"], "by": ["month"]}
+    sql: |
+      SELECT CAST(date_trunc('month', p.event_time) AS DATE), coalesce(sum(p.price) FILTER (WHERE pr.brand = 'apple'), 0),
+             coalesce(sum(p.price) FILTER (WHERE pr.brand = 'apple'), 0) / nullif(sum(p.price), 0)
+      FROM purchases p LEFT JOIN products pr ON pr.product_id = p.product_id GROUP BY 1
+  electronics_visitors_by_the_first_brand_seen_february:
+    # electronics visitors by the first brand seen, February
+    request: {"measures": ["visitors"], "by": ["first_brand"], "filters": {"category": ["electronics"]}, "period": ["2020-02-01", "2020-02-29"]}
+    sql: |
+      SELECT fp.brand, count(DISTINCT e.user_id)
+      FROM events e JOIN products pr ON pr.product_id = e.product_id
+           LEFT JOIN users u ON u.user_id = e.user_id LEFT JOIN products fp ON fp.product_id = u.first_product_id
+      WHERE pr.category = 'electronics' AND CAST(e.event_time AS DATE) BETWEEN DATE '2020-02-01' AND DATE '2020-02-29'
+      GROUP BY 1
+  conversion_on_day_7_weekly_cohorts_of_nov_dec:
+    # conversion on the 7th day (day 6 of life), weekly cohorts of Nov-Dec
+    request: {"measures": ["new_users@DAY6", "conversion@DAY6"], "by": ["cohort_week"], "cohort": ["2019-11-01", "2019-12-31"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen, CAST(date_trunc('week', first_seen) AS DATE) AS w FROM users
+                  WHERE first_seen BETWEEN DATE '2019-11-01' AND DATE '2019-12-31' AND first_seen <= DATE '2020-04-30' - 6),
+           b AS (SELECT u.w, count(DISTINCT p.user_id) AS b FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) = u.first_seen + 6 GROUP BY 1),
+           n AS (SELECT w, count(*) AS n FROM u GROUP BY 1)
+      SELECT n.w, n.n, coalesce(b.b, 0) / nullif(n.n, 0) FROM n LEFT JOIN b USING (w)
+  buyers_by_month_and_in_all_months:
+    # buyers by month and in all months
+    request: {"measures": ["buyers", "revenue", "aov"], "by": ["month"], "totals": true}
+    sql: |
+      SELECT CAST(date_trunc('month', event_time) AS DATE), count(DISTINCT user_id), sum(price),
+             sum(price) / count(DISTINCT user_session), false FROM purchases GROUP BY 1
+      UNION ALL SELECT NULL, count(DISTINCT user_id), sum(price), sum(price) / count(DISTINCT user_session), true FROM purchases
+  revenue_without_two_brands_categories_a_to_c_february:
+    # revenue without two brands, categories a to c, February
+    request: {"measures": ["revenue", "buyers"], "by": ["category"], "period": ["2020-02-01", "2020-02-29"], "filters": {"brand": {"not": ["apple", "samsung"]}, "category": {"between": ["a", "c"]}}}
+    sql: |
+      SELECT pr.category, sum(p.price), count(DISTINCT p.user_id)
+      FROM purchases p LEFT JOIN products pr ON pr.product_id = p.product_id
+      WHERE (pr.brand IS NULL OR pr.brand NOT IN ('apple', 'samsung')) AND pr.category BETWEEN 'a' AND 'c'
+        AND CAST(p.event_time AS DATE) BETWEEN DATE '2020-02-01' AND DATE '2020-02-29'
+      GROUP BY 1
+  samsung_category_share_and_all_brands_january:
+    # samsung: category share and all brands, January
+    request: {"measures": ["revenue", "category_share", "revenue@ignore(brand)"], "by": ["category"], "filters": {"brand": ["samsung"]}, "period": ["2020-01-01", "2020-01-31"]}
+    sql: |
+      WITH r AS (SELECT pr.category, sum(p.price) FILTER (WHERE pr.brand = 'samsung') AS s, sum(p.price) AS every
+                 FROM purchases p LEFT JOIN products pr ON pr.product_id = p.product_id
+                 WHERE CAST(p.event_time AS DATE) BETWEEN DATE '2020-01-01' AND DATE '2020-01-31' GROUP BY 1)
+      SELECT category, s, s / (SELECT sum(s) FROM r), every FROM r WHERE s IS NOT NULL
+  median_order_by_month:
+    # median order by month
+    request: {"measures": ["order_value_median", "aov", "orders"], "by": ["month"]}
+    sql: |
+      WITH s AS (SELECT CAST(date_trunc('month', event_time) AS DATE) AS m, user_session, sum(price) AS v FROM purchases
+                 GROUP BY 1, 2)          -- purchases without a session: in revenue, in no order
+      SELECT m, quantile_cont(v, 0.5) FILTER (WHERE user_session IS NOT NULL), sum(v) / count(user_session), count(user_session)
+      FROM s GROUP BY 1
+  buyers_of_7_days_and_revenue_to_date_by_day_of_february:
+    # buyers of 7 days and revenue to date, by day of February
+    request: {"measures": ["buyers@last(7, day)", "revenue@to_date(month)"], "by": ["day"], "period": ["2020-02-01", "2020-02-29"], "as_of": "2020-04-30"}
+    sql: |
+      WITH p AS (SELECT CAST(event_time AS DATE) AS t, user_id, price FROM purchases),
+           d AS (SELECT DISTINCT t AS d FROM p WHERE t BETWEEN DATE '2020-02-01' AND DATE '2020-02-29')
+      SELECT d.d, (SELECT count(DISTINCT user_id) FROM p WHERE t BETWEEN d.d - 6 AND d.d),
+             (SELECT sum(price) FROM p WHERE t BETWEEN DATE '2020-02-01' AND d.d)
+      FROM d
+  cohort_triangle_conversion_and_revenue_by_month_of_life:
+    # cohort triangle: conversion and revenue by month of life
+    request: {"measures": ["conversion", "arpu", "revenue@no_whales"], "by": ["cohort_month", "life_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen AS a, CAST(date_trunc('month', first_seen) AS DATE) AS m FROM users),
+           n AS (SELECT m, count(*) AS n FROM u GROUP BY 1),
+           x AS (SELECT u.m, CAST((CAST(p.event_time AS DATE) - u.a) // 30 AS INTEGER) AS k, p.user_id, p.price
+                 FROM purchases p JOIN u USING (user_id) WHERE CAST(p.event_time AS DATE) >= u.a AND u.a <= DATE '2020-04-30'),
+           s AS (SELECT u.m, p.user_id, sum(p.price) AS v FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) >= u.a GROUP BY 1, 2),
+           w AS (SELECT s.user_id FROM s JOIN (SELECT m, quantile_cont(v, 0.99) AS q FROM s GROUP BY 1) q USING (m) WHERE s.v > q.q)
+      SELECT x.m, x.k, count(DISTINCT x.user_id) / any_value(n.n), sum(x.price) / any_value(n.n),
+             sum(x.price) FILTER (WHERE x.user_id NOT IN (SELECT user_id FROM w))
+      FROM x JOIN n USING (m)
+      WHERE least(CAST(x.m + INTERVAL 1 MONTH AS DATE) - 1, DATE '2020-04-30') + CAST(x.k * 30 + 29 AS INTEGER) <= DATE '2020-04-30'
+      GROUP BY 1, 2
+  revenue_against_the_previous_month:
+    # revenue against the previous month
+    request: {"measures": ["revenue", "revenue@shift(-1, month)", "buyers@shift(-1, month)"], "by": ["month"], "period": ["2019-11-01", "2020-04-30"]}
+    sql: |
+      WITH now AS (SELECT CAST(date_trunc('month', event_time) AS DATE) AS m, sum(price) AS r FROM purchases
+                   WHERE CAST(event_time AS DATE) BETWEEN DATE '2019-11-01' AND DATE '2020-04-30' GROUP BY 1),
+           p AS (SELECT CAST(CAST(event_time AS DATE) + INTERVAL 1 MONTH AS DATE) AS d, price, user_id FROM purchases),
+           before AS (SELECT CAST(date_trunc('month', d) AS DATE) AS m, sum(price) AS r, count(DISTINCT user_id) AS b FROM p
+                      WHERE d BETWEEN DATE '2019-11-01' AND DATE '2020-04-30' GROUP BY 1)
+      SELECT coalesce(now.m, before.m), now.r, before.r, before.b FROM now FULL JOIN before USING (m)
+  repeat_buyers_of_30_days_by_cohort:
+    # share of buyers with two orders or more in their first 30 days
+    request: {"measures": ["buyers@D30", "buyers@D30@repeat_d30", "repeat_buyer_share"], "by": ["cohort_month"], "as_of": "2020-04-30"}
+    sql: |
+      WITH u AS (SELECT user_id, first_seen, CAST(date_trunc('month', first_seen) AS DATE) AS m FROM users
+                 WHERE first_seen <= DATE '2020-04-30' - 29),
+           o AS (SELECT p.user_id, count(DISTINCT p.user_session) AS n FROM purchases p JOIN u USING (user_id)
+                 WHERE CAST(p.event_time AS DATE) >= u.first_seen AND CAST(p.event_time AS DATE) - u.first_seen < 30 GROUP BY 1)
+      SELECT u.m, count(o.user_id), count(o.user_id) FILTER (WHERE o.n >= 2), count(o.user_id) FILTER (WHERE o.n >= 2) / count(o.user_id)
+      FROM u JOIN o USING (user_id) GROUP BY 1
+  revenue_of_new_and_returning_users_by_month:
+    # revenue of new and returning users in one column: new in the month of their first visit
+    request: {"measures": ["revenue", "buyers"], "by": ["month", "stage_month"], "as_of": "2020-04-30"}
+    sql: |
+      SELECT CAST(date_trunc('month', p.event_time) AS DATE),
+             CASE WHEN u.first_seen IS NULL OR CAST(p.event_time AS DATE) < u.first_seen THEN NULL
+                  WHEN date_trunc('month', p.event_time) = date_trunc('month', u.first_seen) THEN 'new' ELSE 'returning' END,
+             sum(p.price), count(DISTINCT p.user_id)
+      FROM purchases p LEFT JOIN users u USING (user_id)
+      GROUP BY 1, 2

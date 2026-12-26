@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: paid acquisition on top of the shop pack, ad spend against the customers and revenue it brought.
+# Build a model on it:
+#
+#   extends: acquisition
+#   map: {ad_spend: my_costs, ad_spend.cost: amount_eur, campaigns: my_campaigns, customers.acq_campaign_id: utm_campaign, ...}
+#
+# Every table and column below (and the shop pack's) is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack acquisition` prints the map with all of them.
+#
+# A customer is brought by one campaign (`acq_campaign_id`, empty: organic); spend is joined to its campaign directly, so
+# `channel` is the channel of the ad for spend and the channel that brought the customer for customers and their orders.
+name: acquisition
+extends: shop
+
+tables:
+  campaigns: {key: campaign_id}
+
+entity: {joins: {campaigns: acq_campaign_id}}
+
+facts:
+  spend: {table: ad_spend, date: day, joins: {campaigns: campaign_id}}
+
+dimensions:
+  channel: {table: campaigns, expr: channel, description: "the channel of the ad, and of the campaign that brought the customer"}
+  campaign: {table: campaigns, expr: campaign_id, description: "the campaign of the ad, and the campaign that brought the customer"}
+
+measures:
+  spend: {fact: spend, agg: sum, expr: cost, description: ad spend}
+  cac: {expr: "spend / nullif(new_customers, 0)", description: "customer acquisition cost; by channel, the spend of a channel over the customers it brought"}
+  roas: {expr: "revenue / nullif(spend, 0)", description: "return on ad spend; roas@D30 is the revenue of a cohort's first 30 days"}
+  # CAC payback as a measure: the curve goes along the months of life of a request by life_month; the measure reads it in
+  # an inner answer by the row's keys and life_month, so by cohort_month alone it is each cohort's month, by channel the
+  # month of the channel's customers pooled (give `cohort`), in the totals row everybody's
+  payback_curve: {expr: "payback(arpu, cac@total(life_month))", description: "in a request by life_month: the month of life whose cumulative revenue per customer covers the CAC (0: the first 30 days), in each row of the series"}
+  cac_payback_month: {of: payback_curve, per: life_month, agg: max, description: "CAC payback: the month of life whose cumulative revenue per customer covers the CAC (0: the first 30 days), whatever the breakdown"}
+
+# CAC payback by the cohort method of SaaS reports: the month of life in which a cohort's cumulative revenue per customer
+# (its LTV so far) reaches what a customer of that cohort cost (month 0: its first 30 days; the spend of the cohort's month over its customers, the
+# same in every month of life). Add `channel` to `by` for a payback per channel; `python -m maratus materialize`
+# writes it out.
+saved:
+  cac_payback:
+    request:
+      formulas: {ltv: "running(arpu)", payback_month: "payback(arpu, cac@total(life_month))"}
+      measures: [new_customers, "cac@total(life_month)", ltv, payback_month]
+      by: [cohort_month, life_month]
+    description: "CAC payback by cohort: the month of life whose cumulative revenue per customer covers the cohort's CAC (0: the first 30 days)"

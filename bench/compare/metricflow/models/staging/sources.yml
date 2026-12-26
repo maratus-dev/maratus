@@ -1,0 +1,8 @@
+sources:
+  - name: shop
+    meta:
+      # SHOP_DATA: the folder of the shop's Parquet files (default: data/shop next to the repository, see ../ours.py)
+      external_location: "read_parquet('{{ env_var('SHOP_DATA', '../../../../data/shop') }}/{name}.parquet')"
+    tables:
+      - name: customers
+      - name: orders

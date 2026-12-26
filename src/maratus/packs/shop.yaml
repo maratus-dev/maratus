@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: the standard measures of an online shop, its orders and customers. Build a model on it:
+#
+#   extends: shop
+#   map: {orders: my_orders, orders.amount: total_cents / 100.0, customers: my_customers, customers.customer_id: id}
+#
+# Every table and column below is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack shop` prints the map with all of them.
+name: shop
+
+# A customer's life starts on the day of the first order (computed upstream, as dbt does).
+entity: {table: customers, key: customer_id, anchor: first_order_date}
+
+facts:
+  orders: {table: orders, date: order_date, entity: customer_id}
+  # the customers' table as a fact: one row per customer on the day of the first order, the size of a cohort
+  customers: {table: customers, date: first_order_date, entity: customer_id}
+
+dimensions:
+  country: {table: customers, expr: country, description: the customer's country}
+  customer_orders: {measure: orders, description: "the customer's orders up to as_of"}
+
+measures:
+  revenue: {fact: orders, agg: sum, expr: amount, description: the sum of the orders, synonyms: [sales]}
+  orders: {fact: orders, agg: count, description: orders}
+  buyers: {fact: orders, agg: count_distinct, expr: customer_id, description: customers who ordered}
+  new_customers: {fact: customers, agg: count, description: customers whose first order is in the period (the size of a cohort)}
+  aov: {expr: "revenue / nullif(orders, 0)", description: average order value}
+  arppu: {expr: "revenue / nullif(buyers, 0)", description: revenue per customer who ordered}
+  orders_per_buyer: {expr: "orders / nullif(buyers, 0)", description: orders per customer who ordered}
+  arpu: {expr: "revenue / nullif(new_customers, 0)", description: "revenue per customer of a cohort; arpu@D30 is the 30-day LTV"}
+  retention: {expr: "buyers / nullif(new_customers, 0)", description: "the share of a cohort that ordered; retention@DAY30+ is day 30 or later"}
+  repeat_rate: {expr: "new_customers@share(repeat)", description: the share of a cohort with two orders or more up to as_of}
+  median_customer: {agg: median, of: revenue, per: entity, description: the revenue of the median customer who ordered}
+
+modifiers:
+  repeat: {where: "{customer_orders} >= 2", description: customers with two orders or more up to as_of}
+  no_whales: {trim: {measure: revenue, drop_above: 0.99}, description: "without the top 1 % of customers by revenue, in each row"}

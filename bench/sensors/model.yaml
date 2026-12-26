@@ -1,0 +1,119 @@
+# Sensors: a 6-turbine wind farm. Ten-minute SCADA rows, status events with start and end, farm grid meter.
+# The physical tables are views over the published Parquet files, with plain column names (check.py creates them).
+name: sensors
+
+tables:
+  turbines: {key: title}
+
+entity:
+  table: turbines
+  key: title
+  anchor: commercial_ops_date
+
+facts:
+  turbine_data:
+    table: turbine_data
+    date: ts
+    time: ts
+    entity: turbine
+    counters:
+      counted_kwh: {of: export_counter_kwh, reset: ignore}
+  status:
+    table: status
+    from: ts_start
+    to: ts_end
+    entity: turbine
+  grid_meter:
+    table: grid_meter
+    date: ts
+    time: ts
+
+dimensions:
+  turbine: {table: turbines, expr: title, description: the turbine}
+  event_status: {table: status, expr: status, description: status of an event}
+  message: {table: status, expr: message, description: event message}
+  rated_kw: {table: turbines, expr: rated_power_kw, description: rated power of the turbine in kW}
+
+measures:
+  # turbine_data flows and levels
+  export_kwh: {fact: turbine_data, agg: sum, expr: export_kwh}
+  budget_kwh: {fact: turbine_data, agg: sum, expr: budget_kwh}
+  theoretical_kwh: {fact: turbine_data, agg: sum, expr: theoretical_kwh, caveat: "wind-based potential, not the budget"}
+  lost_downtime_kwh: {fact: turbine_data, agg: sum, expr: lost_downtime_kwh}
+  lost_performance_kwh: {fact: turbine_data, agg: sum, expr: lost_perf_kwh}
+  lost_curtailment_kwh: {fact: turbine_data, agg: sum, expr: lost_curtail_total_kwh}
+  lost_total_kwh: {fact: turbine_data, agg: sum, expr: lost_total_kwh}
+  actual_kwh: {fact: turbine_data, agg: sum, expr: export_kwh}
+  # a row is 10 minutes: its potential at rated power is a sixth of an hour of it
+  rated_energy_kwh: {fact: turbine_data, agg: sum, expr: "{rated_kw} / 6.0", description: energy at rated power over the recorded time}
+  record_hours: {fact: turbine_data, agg: sum, expr: "1.0 / 6", unit: hours, description: hours of the 10-minute records}
+  capacity_factor: {expr: "export_kwh / rated_energy_kwh", description: export over rated power times the hours recorded}
+  variance_kwh: {expr: "actual_kwh - budget_kwh"}
+  variance_pct: {expr: "100 * (actual_kwh / nullif(budget_kwh, 0) - 1)"}
+  reconciliation_gap_kwh: {expr: "actual_kwh + lost_total_kwh - theoretical_kwh"}
+  net_loss_pct_of_theoretical: {expr: "100 * lost_total_kwh / nullif(theoretical_kwh, 0)"}
+  lost_pct_of_theoretical: {expr: "100 * lost_curtailment_kwh / nullif(theoretical_kwh, 0)"}
+
+  # readings and missingness
+  intervals: {fact: turbine_data, agg: count}
+  missing_intervals: {fact: turbine_data, agg: count, where: data_availability = 0}
+  missing_hours: {expr: "missing_intervals * 10.0 / 60.0"}
+  data_availability: {fact: turbine_data, agg: avg, expr: data_availability, caveat: "share of 10-minute data that arrived, not turbine availability"}
+  valid_readings: {fact: turbine_data, agg: count, expr: wind_ms}
+  missing_wind: {fact: turbine_data, agg: count, where: wind_ms IS NULL}
+  missing_power: {fact: turbine_data, agg: count, where: power_kw IS NULL}
+  mean_wind_valid_ms: {fact: turbine_data, agg: avg, expr: wind_ms}
+  mean_wind_zerofill_ms: {fact: turbine_data, agg: avg, expr: "coalesce(wind_ms, 0)"}
+  mean_power_valid_kw: {fact: turbine_data, agg: avg, expr: power_kw}
+  mean_power_zerofill_kw: {fact: turbine_data, agg: avg, expr: "coalesce(power_kw, 0)"}
+  zerofill_bias_ms: {expr: "mean_wind_valid_ms - mean_wind_zerofill_ms"}
+
+  # own consumption and performance
+  negative_power_intervals: {fact: turbine_data, agg: count, where: power_kw < 0}
+  negative_power_kwh: {fact: turbine_data, agg: sum, expr: "power_kw * 10.0 / 60.0", where: power_kw < 0}
+  metered_import_kwh: {fact: turbine_data, agg: sum, expr: import_kwh}
+  weighted_ratio: {expr: "export_kwh / nullif(theoretical_kwh, 0)"}
+  simple_mean_production_factor: {fact: turbine_data, agg: avg, expr: production_factor}
+  simple_mean_performance_index: {fact: turbine_data, agg: avg, expr: performance_index}
+  pf_overstatement_pct: {expr: "100 * (simple_mean_production_factor / nullif(weighted_ratio, 0) - 1)"}
+
+  # SCADA availability columns (time-weighted by 10-minute rows)
+  scada_time_system_availability: {fact: turbine_data, agg: avg, expr: time_system_avail}
+  scada_time_contractual_availability: {fact: turbine_data, agg: avg, expr: time_contractual_avail, caveat: "contract availability leaves out excused stops; it is not the system availability"}
+  scada_data_availability: {fact: turbine_data, agg: avg, expr: data_availability, caveat: "share of 10-minute data that arrived, not turbine availability"}
+
+  # status events: the time they hold inside the row's period; overlapping events of a turbine count once
+  stop_events: {fact: status, agg: count_distinct, expr: "concat(turbine, ts_start, ts_end, message)", read: touching, where: "status = 'Stop'"}
+  stop_hours: {fact: status, agg: sum, read: duration, unit: hours, merge_overlaps: turbine, where: "status = 'Stop'"}
+  stop_minutes: {fact: status, agg: sum, read: duration, unit: minutes, merge_overlaps: turbine, where: "status = 'Stop'"}
+  longest_stop_hours: {fact: status, agg: max, read: duration, unit: hours, where: "status = 'Stop'"}
+  derived_time_availability: {expr: "1 - stop_hours / record_hours"}
+  curtailed_turbine_hours: {fact: status, agg: sum, read: duration, unit: hours, merge_overlaps: turbine, where: "status = 'Curtailment'"}
+  icing_events: {fact: status, agg: count_distinct, expr: "concat(turbine, ts_start, ts_end, message)", read: touching, where: "status = 'Stop' AND message ILIKE '%Icing%'"}
+  icing_hours: {fact: status, agg: sum, read: duration, unit: hours, merge_overlaps: turbine, where: "status = 'Stop' AND message ILIKE '%Icing%'"}
+  warning_hours: {fact: status, agg: sum, read: duration, unit: hours, merge_overlaps: turbine, where: "status = 'Warning'"}
+  warning_turbines: {fact: status, agg: count_distinct, expr: turbine, where: "status = 'Warning'", read: touching}
+
+  # production consistency (q20)
+  interval_export_kwh: {fact: turbine_data, agg: sum, expr: export_kwh}
+  power_integral_kwh: {fact: turbine_data, agg: sum, expr: "power_kw * 10.0 / 60.0"}
+  power_minus_export_kwh: {expr: "power_integral_kwh - interval_export_kwh"}
+  power_diff_pct: {expr: "100 * (power_integral_kwh - interval_export_kwh) / nullif(interval_export_kwh, 0)"}
+  rows_over_342: {fact: turbine_data, agg: count, where: "export_kwh > 342"}
+  kwh_reported_over_342: {fact: turbine_data, agg: sum, expr: export_kwh, where: "export_kwh > 342"}
+  counter_difference_kwh: {fact: turbine_data, agg: sum, expr: counted_kwh, description: "growth of the export counter, gaps included"}
+  export_minus_counter_kwh: {expr: "interval_export_kwh - counter_difference_kwh"}
+
+  # forms of the plausible wrong answers, kept for the wrong-answer checks
+  negative_power_raw_sum:
+    fact: turbine_data
+    caveat: "average power in kW, not energy: multiply by 10/60 h"
+    agg: sum
+    expr: power_kw
+    where: power_kw < 0
+    description: sum of negative power in kW (not multiplied by 10/60 h)
+  # grid meter
+  meter_kwh: {fact: grid_meter, agg: sum, expr: meter_export_kwh}
+  turbine_kwh: {fact: turbine_data, agg: sum, expr: export_kwh}
+  meter_minus_turbine_kwh: {expr: "meter_kwh - turbine_kwh"}
+  diff_pct: {expr: "100 * (meter_kwh - turbine_kwh) / nullif(turbine_kwh, 0)"}

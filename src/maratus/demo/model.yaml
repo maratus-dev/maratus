@@ -1,0 +1,21 @@
+# The model of the demo's shop: what the tables are, once. No measure below says how to avoid a trap.
+name: demo shop
+tables:
+  campaigns: {key: campaign_id}
+  orders: {key: order_id}
+entity: {table: customers, key: customer_id, anchor: first_order}     # whose life is counted, and where it starts
+facts:
+  orders: {date: day, entity: customer_id, joins: {campaigns: campaign_id}}
+  ad_spend: {date: day, joins: {campaigns: campaign_id}}
+  customers: {date: first_order, entity: customer_id}
+dimensions:
+  country: {table: customers}
+  channel: {table: campaigns, description: the channel of the campaign that brought the order}
+measures:
+  revenue: {fact: orders, agg: sum, expr: amount}
+  order_count: {fact: orders, agg: count}
+  buyers: {fact: orders, agg: count_distinct, expr: customer_id, description: customers with an order}
+  spend: {fact: ad_spend, agg: sum, expr: cost}
+  new_customers: {fact: customers, agg: count}
+  aov: {expr: revenue / order_count, description: average order}
+  arpu: {expr: revenue / new_customers, description: revenue per customer}

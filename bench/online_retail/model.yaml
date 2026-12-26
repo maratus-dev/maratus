@@ -1,0 +1,460 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# UCI "Online Retail II": a UK online wholesaler of gifts, 2009-12-01 .. 2011-12-09; most customers are small shops.
+# Tables are made by bench/online_retail/prepare.py; the data itself stays outside the repository.
+name: online_retail
+
+tables:
+  customers: {key: customer_id}
+  products: {key: stock_code}
+
+# A customer's life starts on the day of their first sale invoice (customers who only cancelled have no anchor).
+entity: {table: customers, key: customer_id, anchor: first_order_date}
+
+facts:
+  # every line of a sale (amount > 0) or of a cancellation (kind 'return', amount < 0); guests have no customer_id
+  lines: {table: lines, date: invoiced_at, entity: customer_id, joins: {products: stock_code}}
+  # one row per invoice, with the columns a dbt model would add (order_number, days_since_previous)
+  orders: {table: invoices, date: invoiced_at, entity: customer_id}
+  # one row per customer, dated by the first order: the size of a cohort
+  customers: {table: customers, date: first_order_date, entity: customer_id}
+
+dimensions:
+  country: {table: lines, expr: country, description: country of the invoice, examples: [United Kingdom, EIRE, Germany, France]}
+  market: {table: lines, expr: "CASE WHEN country = 'United Kingdom' THEN 'UK' ELSE 'International' END"}
+  customer_country: {table: customers, expr: country, description: the country most of a customer's lines went to}
+  kind: {table: lines, expr: kind, description: sale or return}
+  identified: {table: lines, expr: "customer_id IS NOT NULL", description: false for guest lines without a customer id}
+  invoice: {table: lines, expr: invoice}
+  # the day of the week, the hour and the month of the year are the engine's parts of a date (day_of_week, hour_of_day,
+  # month_of_year), keys of every fact here: no dimension of their own
+  product: {table: products, expr: description}
+  stock_code: {table: products, expr: stock_code}
+  merch: {table: products, expr: is_merch, description: "false for postage, fees, manual lines, discounts, samples, vouchers"}
+  first_order: {table: invoices, expr: "order_number = 1", description: the customer's first sale invoice}
+  # behaviour of a customer as a dimension (counted up to as_of)
+  frequency: {measure: orders_placed, description: sale invoices of a customer up to as_of}
+  monetary: {measure: net_revenue, description: net revenue of a customer up to as_of}
+  last_order: {measure: last_order_date, description: day of a customer's last sale invoice up to as_of}
+  orders_d90: {measure: orders_placed@D90, description: sale invoices in the first 90 days}
+  invoice_value: {measure: gross_sales, per: invoice, description: value of the sale invoice of a line}
+  # RFM segments as one key: a dimension over the three above, as of the request's as_of
+  rfm: {expr: "CASE WHEN {last_order} > {as_of} - 30 AND {frequency} >= 10 AND {monetary} >= 5000 THEN 'champion'
+               WHEN {last_order} > {as_of} - 30 THEN 'recent' WHEN {last_order} > {as_of} - 91 THEN 'active'
+               WHEN {last_order} > {as_of} - 365 THEN 'lapsed' WHEN {last_order} IS NOT NULL THEN 'lost' END",
+        description: "RFM segment as of as_of: champion, recent, active, lapsed, lost; empty without a sale"}
+
+measures:
+  net_revenue: {fact: lines, agg: sum, expr: amount, description: sales minus returns, synonyms: [revenue, net sales]}
+  gross_sales: {fact: lines, agg: sum, expr: amount, where: "kind = 'sale'"}
+  returns_value: {fact: lines, agg: sum, expr: "-amount", where: "kind = 'return'", description: value of cancelled lines (positive)}
+  return_rate: {expr: "returns_value / nullif(gross_sales, 0)", description: returned value per value sold}
+  units_sold: {fact: lines, agg: sum, expr: quantity, where: "kind = 'sale'"}
+  units_returned: {fact: lines, agg: sum, expr: "-quantity", where: "kind = 'return'"}
+  unit_return_rate: {expr: "units_returned / nullif(units_sold, 0)"}
+  sale_lines: {fact: lines, agg: count, where: "kind = 'sale'"}
+  orders: {fact: lines, agg: count_distinct, expr: invoice, where: "kind = 'sale'", description: sale invoices}
+  buyers: {fact: lines, agg: count_distinct, expr: customer_id, where: "kind = 'sale'"}
+  aov: {expr: "net_revenue / nullif(orders, 0)", description: net revenue per sale invoice}
+  gross_aov: {expr: "gross_sales / nullif(orders, 0)", description: gross sales per sale invoice}
+  lines_per_order: {expr: "sale_lines / nullif(orders, 0)"}
+  units_per_order: {expr: "units_sold / nullif(orders, 0)"}
+  order_value_median: {agg: median, of: gross_sales, per: invoice, description: median value of a sale invoice}
+  order_value_p99: {agg: quantile(0.99), of: gross_sales, per: invoice}
+  new_customers: {fact: customers, agg: count}
+  ltv: {expr: "net_revenue / nullif(new_customers, 0)", description: net revenue per customer of a cohort}
+  retention: {expr: "buyers / nullif(new_customers, 0)", description: share of a cohort that bought}
+  last_order_date: {fact: lines, agg: max, expr: "CAST(invoiced_at AS DATE)", where: "kind = 'sale'"}
+  # on the orders fact (invoices): sale invoices of known customers
+  orders_placed: {fact: orders, agg: count, where: "kind = 'sale'"}
+  order_amount: {fact: orders, agg: sum, expr: amount, where: "kind = 'sale'"}
+  order_aov: {expr: "order_amount / nullif(orders_placed, 0)"}
+  days_between_orders: {fact: orders, agg: avg, expr: days_since_previous, description: days since the customer's previous sale invoice}
+  repeat_share: {expr: "new_customers@D90@share(repeat_90)", description: share of a cohort with a second order in 90 days}
+  median_customer_value: {agg: median, of: net_revenue, per: entity, description: net revenue of the median customer}
+  top_decile_share: {expr: "net_revenue@identified_only@share(top_decile)", description: share of customers' net revenue from the top 10 %}
+
+modifiers:
+  merch_only: {filters: {merch: [true]}}
+  uk: {filters: {market: [UK]}}
+  identified_only: {filters: {identified: [true]}}
+  guests: {filters: {identified: [false]}}
+  no_whales: {trim: {measure: net_revenue, drop_above: 0.99}}
+  capped: {cap: {measure: net_revenue, quantile: 0.99}, description: a customer above the 0.99 quantile counts as that quantile}
+  top_decile: {trim: {measure: net_revenue, drop_below: 0.9, unranked: drop}, description: "keeps only the customers at or above the 0.9 quantile (not the guests)"}
+  no_big_orders: {trim: {measure: gross_sales, per: invoice, drop_above: 0.99}, description: without the invoices above the 0.99 quantile of their row}
+  repeat_90: {where: "{orders_d90} >= 2", description: customers with two sale invoices or more in their first 90 days}
+  first_orders: {filters: {first_order: [true]}}
+  repeat_orders: {filters: {first_order: [false]}}
+  # RFM as of the request's as_of: {as_of} is that day
+  recent_30: {where: "{last_order} > {as_of} - 30", description: last order in the 30 days up to as_of}
+  lapsed: {where: "{last_order} BETWEEN {as_of} - 364 AND {as_of} - 91", description: "bought in the 12 months up to as_of, not in the last 90 days"}
+  frequent: {where: "{frequency} >= 10"}
+  champions: {where: "{last_order} > {as_of} - 30 AND {frequency} >= 10 AND {monetary} >= 5000"}
+
+# The questions, each next to the same rows written by hand on the raw tables (as_of 2011-12-09, the last day).
+# `python -m maratus reconcile bench/online_retail/model.yaml ../data/online_retail/online_retail.duckdb`
+controls:
+  q01_q03_net_revenue_returns_orders_by_month:
+    request: {measures: [net_revenue, gross_sales, returns_value, return_rate, orders, aov, gross_aov], by: [month], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('month', invoiced_at) AS DATE), sum(amount),
+             coalesce(sum(amount) FILTER (WHERE kind = 'sale'), 0), coalesce(-sum(amount) FILTER (WHERE kind = 'return'), 0),
+             coalesce(-sum(amount) FILTER (WHERE kind = 'return'), 0) / nullif(coalesce(sum(amount) FILTER (WHERE kind = 'sale'), 0), 0),
+             count(DISTINCT invoice) FILTER (WHERE kind = 'sale'),
+             sum(amount) / nullif(count(DISTINCT invoice) FILTER (WHERE kind = 'sale'), 0),
+             sum(amount) FILTER (WHERE kind = 'sale') / nullif(count(DISTINCT invoice) FILTER (WHERE kind = 'sale'), 0)
+      FROM lines GROUP BY 1
+  q02_return_rate_by_country:
+    request: {measures: [gross_sales, returns_value, return_rate], by: [country], sort: gross_sales, as_of: "2011-12-09"}
+    sql: |
+      SELECT country, coalesce(sum(amount) FILTER (WHERE kind = 'sale'), 0), coalesce(-sum(amount) FILTER (WHERE kind = 'return'), 0),
+             coalesce(-sum(amount) FILTER (WHERE kind = 'return'), 0) / nullif(coalesce(sum(amount) FILTER (WHERE kind = 'sale'), 0), 0)
+      FROM lines GROUP BY 1
+  q04_new_and_returning_by_month:
+    # new: a line in the month of the customer's first order; no stage: guests and lines before the first order
+    request: {measures: [buyers, net_revenue], by: [month, stage_month], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('month', l.invoiced_at) AS DATE),
+             CASE WHEN c.first_order_date IS NULL OR CAST(l.invoiced_at AS DATE) < c.first_order_date THEN NULL
+                  WHEN date_trunc('month', l.invoiced_at) = date_trunc('month', c.first_order_date) THEN 'new' ELSE 'returning' END,
+             count(DISTINCT l.customer_id) FILTER (WHERE l.kind = 'sale'), sum(l.amount)
+      FROM lines l LEFT JOIN customers c USING (customer_id) GROUP BY 1, 2
+  q05_second_order_within_90_days:
+    request: {measures: ["new_customers@D90", "new_customers@D90@repeat_90", repeat_share], by: [cohort_month], as_of: "2011-12-09"}
+    sql: |
+      WITH c AS (SELECT customer_id, first_order_date AS a FROM customers WHERE first_order_date <= DATE '2011-12-09' - 89),
+           o AS (SELECT c.customer_id, c.a, count(i.invoice) AS n FROM c LEFT JOIN invoices i
+                   ON i.customer_id = c.customer_id AND i.kind = 'sale' AND CAST(i.invoiced_at AS DATE) BETWEEN c.a AND c.a + 89
+                 GROUP BY 1, 2)
+      SELECT CAST(date_trunc('month', a) AS DATE), count(*), count(*) FILTER (WHERE n >= 2), count(*) FILTER (WHERE n >= 2) / count(*)
+      FROM o GROUP BY 1
+  q06_retention_triangle_by_30_day_month_of_life:
+    request: {measures: [retention], by: [cohort_month, life_month], cohort: ["2009-12-01", "2010-03-31"], as_of: "2011-12-09"}
+    sql: |
+      WITH u AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('month', first_order_date) AS DATE) AS m FROM customers
+                 WHERE first_order_date BETWEEN DATE '2009-12-01' AND DATE '2010-03-31'),
+           n AS (SELECT m, count(*) AS n FROM u GROUP BY 1),
+           x AS (SELECT u.m, CAST((CAST(l.invoiced_at AS DATE) - u.a) // 30 AS INTEGER) AS k, l.customer_id
+                 FROM lines l JOIN u USING (customer_id) WHERE l.kind = 'sale' AND CAST(l.invoiced_at AS DATE) >= u.a)
+      SELECT x.m, x.k, count(DISTINCT x.customer_id) / any_value(n.n) FROM x JOIN n USING (m)
+      WHERE least(CAST(x.m + INTERVAL 1 MONTH AS DATE) - 1, DATE '2010-03-31', DATE '2011-12-09') + x.k * 30 + 29 <= DATE '2011-12-09'
+      GROUP BY 1, 2
+  q06_retention_by_calendar_month_january_2010_cohort:
+    request:
+      formulas: {ret: "buyers / nullif(new_customers@total(month), 0)"}
+      measures: [buyers, "new_customers@total(month)", ret]
+      by: [cohort_month, month]
+      cohort: ["2010-01-01", "2010-01-31"]
+      as_of: "2011-12-09"
+    sql: |
+      WITH u AS (SELECT customer_id, first_order_date AS a FROM customers WHERE first_order_date BETWEEN DATE '2010-01-01' AND DATE '2010-01-31'),
+           n AS (SELECT count(*) AS n FROM u)
+      SELECT DATE '2010-01-01', CAST(date_trunc('month', l.invoiced_at) AS DATE), count(DISTINCT l.customer_id), any_value(n.n),
+             count(DISTINCT l.customer_id) / any_value(n.n)
+      FROM lines l JOIN u USING (customer_id), n WHERE l.kind = 'sale' AND CAST(l.invoiced_at AS DATE) >= u.a GROUP BY 2
+  q07_ltv_30_90_365_days:
+    request: {measures: ["new_customers@D365", "ltv@D30", "ltv@D90", "ltv@D365"], by: [cohort_month], as_of: "2011-12-09"}
+    sql: |
+      WITH c AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('month', first_order_date) AS DATE) AS m FROM customers
+                 WHERE first_order_date <= DATE '2011-12-09' - 29),
+           r AS (SELECT c.m, c.a, l.amount, CAST(l.invoiced_at AS DATE) - c.a + 1 AS d FROM c JOIN lines l USING (customer_id)
+                 WHERE CAST(l.invoiced_at AS DATE) >= c.a),
+           n AS (SELECT m, count(*) AS n30, count(*) FILTER (WHERE a <= DATE '2011-12-09' - 89) AS n90,
+                        count(*) FILTER (WHERE a <= DATE '2011-12-09' - 364) AS n365 FROM c GROUP BY 1),
+           v AS (SELECT m, sum(amount) FILTER (WHERE d <= 30) AS v30, sum(amount) FILTER (WHERE d <= 90 AND a <= DATE '2011-12-09' - 89) AS v90,
+                        sum(amount) FILTER (WHERE d <= 365 AND a <= DATE '2011-12-09' - 364) AS v365 FROM r GROUP BY 1)
+      -- a cohort month none of whose customers has lived 365 days has no new_customers@D365: empty, not 0 (young cohorts)
+      SELECT n.m, nullif(n.n365, 0), coalesce(v30, 0) / nullif(n30, 0), coalesce(v90, 0) / nullif(n90, 0), coalesce(v365, 0) / nullif(n365, 0)
+      FROM n LEFT JOIN v USING (m)
+  q08_customers_by_number_of_orders:
+    # frequency: sale invoices up to as_of; a customer who only cancelled (no first order) has none
+    request: {measures: [new_customers, net_revenue], by: [frequency], as_of: "2011-12-09"}
+    sql: |
+      WITH f AS (SELECT c.customer_id, CASE WHEN c.first_order_date IS NOT NULL
+                          THEN (SELECT count(*) FROM invoices i WHERE i.customer_id = c.customer_id AND i.kind = 'sale') END AS f
+                 FROM customers c),
+           a AS (SELECT f, count(*) AS n FROM f GROUP BY 1),
+           b AS (SELECT f.f, sum(l.amount) AS r FROM lines l LEFT JOIN f USING (customer_id) GROUP BY 1)
+      SELECT coalesce(a.f, b.f), coalesce(a.n, 0), coalesce(b.r, 0) FROM a FULL JOIN b ON a.f IS NOT DISTINCT FROM b.f
+  q08_q16_rfm_segments:
+    request:
+      measures: ["new_customers@champions", "new_customers@recent_30", "new_customers@lapsed", "new_customers@frequent",
+                 "net_revenue@champions", "net_revenue@share(champions)"]
+      as_of: "2011-12-09"
+    sql: |
+      WITH s AS (SELECT c.customer_id,
+                        (SELECT max(CAST(invoiced_at AS DATE)) FROM lines l WHERE l.customer_id = c.customer_id AND l.kind = 'sale') AS last,
+                        (SELECT count(*) FROM invoices i WHERE i.customer_id = c.customer_id AND i.kind = 'sale') AS f,
+                        (SELECT sum(amount) FROM lines l WHERE l.customer_id = c.customer_id) AS m
+                 FROM customers c WHERE c.first_order_date IS NOT NULL),
+           champ AS (SELECT customer_id FROM s WHERE last >= DATE '2011-11-10' AND f >= 10 AND m >= 5000)
+      SELECT (SELECT count(*) FROM champ),
+             (SELECT count(*) FROM s WHERE last >= DATE '2011-11-10'),
+             (SELECT count(*) FROM s WHERE last BETWEEN DATE '2010-12-10' AND DATE '2011-09-09'),
+             (SELECT count(*) FROM s WHERE f >= 10),
+             (SELECT sum(amount) FROM lines WHERE customer_id IN (SELECT customer_id FROM champ)),
+             (SELECT sum(amount) FROM lines WHERE customer_id IN (SELECT customer_id FROM champ)) / (SELECT sum(amount) FROM lines)
+  q08_q16_rfm_segments_as_rows:
+    # the segments as the rows of one breakdown (a dimension over dimensions), not a modifier each
+    request: {measures: [new_customers, net_revenue], by: [rfm], as_of: "2011-12-09"}
+    sql: |
+      WITH s AS (SELECT c.customer_id,
+                        (SELECT max(CAST(invoiced_at AS DATE)) FROM lines l WHERE l.customer_id = c.customer_id AND l.kind = 'sale') AS last,
+                        (SELECT count(*) FROM invoices i WHERE i.customer_id = c.customer_id AND i.kind = 'sale') AS f,
+                        (SELECT sum(amount) FROM lines l WHERE l.customer_id = c.customer_id) AS m
+                 FROM customers c),
+           g AS (SELECT customer_id, CASE WHEN last > DATE '2011-11-09' AND f >= 10 AND m >= 5000 THEN 'champion'
+                                          WHEN last > DATE '2011-11-09' THEN 'recent' WHEN last > DATE '2011-09-09' THEN 'active'
+                                          WHEN last > DATE '2010-12-09' THEN 'lapsed' WHEN last IS NOT NULL THEN 'lost' END AS seg FROM s),
+           a AS (SELECT seg, count(*) AS n FROM g GROUP BY 1),
+           b AS (SELECT g.seg, sum(l.amount) AS r FROM lines l LEFT JOIN g USING (customer_id) GROUP BY 1)
+      SELECT coalesce(a.seg, b.seg), coalesce(a.n, 0), coalesce(b.r, 0) FROM a FULL JOIN b ON a.seg IS NOT DISTINCT FROM b.seg
+  q16_lapsed_customers_by_filter:
+    request: {measures: [new_customers], filters: {last_order: {between: ["2010-12-10", "2011-09-09"]}}, as_of: "2011-12-09"}
+    sql: |
+      SELECT count(*) FROM customers c
+      WHERE (SELECT max(CAST(invoiced_at AS DATE)) FROM lines l WHERE l.customer_id = c.customer_id AND l.kind = 'sale')
+            BETWEEN DATE '2010-12-10' AND DATE '2011-09-09'
+  q09_q14_top_countries_and_their_share:
+    request:
+      formulas: {share: "net_revenue / nullif(net_revenue@total(country), 0)"}
+      measures: [net_revenue, share]
+      by: [country]
+      sort: net_revenue
+      limit: 10
+      as_of: "2011-12-09"
+    sql: |
+      SELECT country, sum(amount), sum(amount) / (SELECT sum(amount) FROM lines) FROM lines GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+  q09_uk_share_by_year:
+    request: {measures: [net_revenue, "net_revenue@share(uk)"], by: [year], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('year', invoiced_at) AS DATE), sum(amount),
+             coalesce(sum(amount) FILTER (WHERE country = 'United Kingdom'), 0) / nullif(sum(amount), 0)
+      FROM lines GROUP BY 1
+  q10_top_products_and_their_return_rate:
+    request: {measures: [net_revenue, units_sold, unit_return_rate], by: [stock_code, product], sort: net_revenue, limit: 20, as_of: "2011-12-09"}
+    sql: |
+      SELECT l.stock_code, p.description, sum(l.amount), coalesce(sum(l.quantity) FILTER (WHERE l.kind = 'sale'), 0),
+             coalesce(-sum(l.quantity) FILTER (WHERE l.kind = 'return'), 0) / nullif(coalesce(sum(l.quantity) FILTER (WHERE l.kind = 'sale'), 0), 0)
+      FROM lines l LEFT JOIN products p USING (stock_code) GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20
+  q11_basket_size_by_month:
+    request: {measures: [lines_per_order, units_per_order, order_value_median, gross_aov], by: [month], as_of: "2011-12-09"}
+    sql: |
+      WITH i AS (SELECT CAST(date_trunc('month', invoiced_at) AS DATE) AS m, invoice, count(*) AS n, sum(quantity) AS u, sum(amount) AS v
+                 FROM lines WHERE kind = 'sale' GROUP BY 1, 2)
+      SELECT m, sum(n) / count(*), sum(u) / count(*), quantile_cont(CAST(v AS DOUBLE), 0.5), sum(v) / count(*) FROM i GROUP BY 1
+  q12_revenue_by_month_of_year:
+    request: {measures: [net_revenue], by: [month_of_year], as_of: "2011-12-09"}
+    sql: SELECT month(invoiced_at), sum(amount) FROM lines GROUP BY 1
+  q12_revenue_by_weekday:
+    request: {measures: [net_revenue, orders], by: [day_of_week], as_of: "2011-12-09"}
+    sql: |
+      SELECT isodow(invoiced_at), sum(amount), count(DISTINCT invoice) FILTER (WHERE kind = 'sale') FROM lines GROUP BY 1
+  q12_revenue_by_hour:
+    request: {measures: [net_revenue, orders], by: [hour_of_day], as_of: "2011-12-09"}
+    sql: SELECT hour(invoiced_at), sum(amount), count(DISTINCT invoice) FILTER (WHERE kind = 'sale') FROM lines GROUP BY 1
+  q13_year_over_year_by_month:
+    request:
+      formulas: {yoy: "net_revenue / nullif(net_revenue@shift(-1, year), 0) - 1"}
+      measures: [net_revenue, "net_revenue@shift(-1, year)", yoy]
+      by: [month]
+      period: ["2010-12-01", "2011-11-30"]
+      as_of: "2011-12-09"
+    sql: |
+      WITH now AS (SELECT CAST(date_trunc('month', invoiced_at) AS DATE) AS m, sum(amount) AS r FROM lines
+                   WHERE CAST(invoiced_at AS DATE) BETWEEN DATE '2010-12-01' AND DATE '2011-11-30' GROUP BY 1),
+           p AS (SELECT CAST(CAST(invoiced_at AS DATE) + INTERVAL 1 YEAR AS DATE) AS d, amount FROM lines),
+           prev AS (SELECT CAST(date_trunc('month', d) AS DATE) AS m, sum(amount) AS r FROM p
+                    WHERE d BETWEEN DATE '2010-12-01' AND DATE '2011-11-30' GROUP BY 1)
+      SELECT coalesce(now.m, prev.m), now.r, prev.r, now.r / nullif(prev.r, 0) - 1 FROM now FULL JOIN prev USING (m)
+  q14_share_of_the_top_10_percent_of_customers:
+    # top_decile says unranked: drop, so the guests' lines (no customer, ranked by no trim) are left out: the last column
+    # is the top 10 %'s share of all revenue, top_decile_share of the customers' (until 8 Dec 2026 the guests were in, 0.688)
+    request: {measures: [net_revenue, "net_revenue@identified_only", top_decile_share, "new_customers@top_decile", "net_revenue@share(top_decile)"], as_of: "2011-12-09"}
+    sql: |
+      WITH s AS (SELECT customer_id, sum(amount) AS v FROM lines WHERE customer_id IS NOT NULL GROUP BY 1),
+           o AS (SELECT customer_id FROM s WHERE v < (SELECT quantile_cont(CAST(v AS DOUBLE), 0.9) FROM s))
+      SELECT (SELECT sum(amount) FROM lines),
+             (SELECT sum(amount) FROM lines WHERE customer_id IS NOT NULL),
+             (SELECT sum(amount) FROM lines WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT customer_id FROM o))
+               / (SELECT sum(amount) FROM lines WHERE customer_id IS NOT NULL),
+             (SELECT count(*) FROM customers WHERE customer_id NOT IN (SELECT customer_id FROM o)),
+             (SELECT sum(amount) FROM lines WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT customer_id FROM o)) / (SELECT sum(amount) FROM lines)
+  q15_days_between_orders_by_year:
+    # a column prepared in the load (days_since_previous on invoices)
+    request: {measures: [days_between_orders], by: [year], as_of: "2011-12-09"}
+    sql: SELECT CAST(date_trunc('year', invoiced_at) AS DATE), avg(days_since_previous) FROM invoices GROUP BY 1
+  q17_guests_and_identified_customers_by_year:
+    request: {measures: [net_revenue, orders, aov], by: [year, identified], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('year', invoiced_at) AS DATE), customer_id IS NOT NULL, sum(amount), count(DISTINCT invoice) FILTER (WHERE kind = 'sale'),
+             sum(amount) / nullif(count(DISTINCT invoice) FILTER (WHERE kind = 'sale'), 0)
+      FROM lines GROUP BY 1, 2
+  q11_q18_order_value_quantiles:
+    request: {measures: [order_value_p99, order_value_median, gross_aov], as_of: "2011-12-09"}
+    sql: |
+      WITH i AS (SELECT invoice, sum(amount) AS v FROM lines WHERE kind = 'sale' GROUP BY 1)
+      SELECT quantile_cont(CAST(v AS DOUBLE), 0.99), quantile_cont(CAST(v AS DOUBLE), 0.5), sum(v) / count(*) FROM i
+  q18_aov_without_the_top_1_percent_of_orders:
+    # until 8 Dec 2026 two requests: the 0.99 quantile above (4348.875), then a filter on the dimension invoice_value
+    request: {measures: [gross_aov, orders, order_value_median], filters: {invoice_value: {between: [null, 4348.875]}}, as_of: "2011-12-09"}
+    sql: |
+      WITH i AS (SELECT invoice, sum(amount) AS v FROM lines WHERE kind = 'sale' GROUP BY 1)
+      SELECT sum(v) / count(*), count(*), quantile_cont(CAST(v AS DOUBLE), 0.5) FROM i WHERE v <= (SELECT quantile_cont(CAST(v AS DOUBLE), 0.99) FROM i)
+  q18_aov_without_the_top_1_percent_of_orders_in_one_request:
+    # a trim per invoice: the same numbers, the threshold found in the same statement
+    request: {measures: ["gross_aov@no_big_orders", "orders@no_big_orders", "order_value_median@no_big_orders"], as_of: "2011-12-09"}
+    sql: |
+      WITH i AS (SELECT invoice, sum(amount) AS v FROM lines WHERE kind = 'sale' GROUP BY 1)
+      SELECT sum(v) / count(*), count(*), quantile_cont(CAST(v AS DOUBLE), 0.5) FROM i WHERE v <= (SELECT quantile_cont(CAST(v AS DOUBLE), 0.99) FROM i)
+  q18_aov_without_each_months_top_1_percent_of_orders:
+    # each month's own threshold, period kept (two requests could only use the whole period's)
+    request: {measures: ["gross_aov@no_big_orders", "gross_aov"], by: [month], period: ["2011-01-01", "2011-11-30"], as_of: "2011-12-09"}
+    sql: |
+      WITH i AS (SELECT CAST(date_trunc('month', invoiced_at) AS DATE) AS m, invoice, sum(amount) AS v FROM lines
+                 WHERE kind = 'sale' AND CAST(invoiced_at AS DATE) BETWEEN DATE '2011-01-01' AND DATE '2011-11-30' GROUP BY 1, 2),
+           q AS (SELECT m, quantile_cont(CAST(v AS DOUBLE), 0.99) AS h FROM i GROUP BY 1)
+      SELECT i.m, sum(v) FILTER (WHERE v <= h) / count(*) FILTER (WHERE v <= h), sum(v) / count(*) FROM i JOIN q USING (m) GROUP BY 1
+  q19_first_and_repeat_orders_by_year:
+    # a column prepared in the load (order_number on invoices)
+    request: {measures: ["order_aov@first_orders", "order_aov@repeat_orders", "orders_placed@first_orders"], by: [year], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('year', invoiced_at) AS DATE),
+             sum(amount) FILTER (WHERE order_number = 1) / nullif(count(*) FILTER (WHERE order_number = 1), 0),
+             sum(amount) FILTER (WHERE order_number > 1) / nullif(count(*) FILTER (WHERE order_number > 1), 0),
+             count(*) FILTER (WHERE order_number = 1)
+      FROM invoices WHERE kind = 'sale' GROUP BY 1
+  q19_orders_on_the_first_day_and_later_by_year:
+    # without a prepared column: stage_day, new = lines on the day of the first order (several invoices that day are all new)
+    request: {measures: [gross_aov], by: [year, stage_day], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('year', l.invoiced_at) AS DATE),
+             CASE WHEN c.first_order_date IS NULL OR CAST(l.invoiced_at AS DATE) < c.first_order_date THEN NULL
+                  WHEN CAST(l.invoiced_at AS DATE) = c.first_order_date THEN 'new' ELSE 'returning' END,
+             sum(l.amount) / count(DISTINCT l.invoice)
+      FROM lines l LEFT JOIN customers c USING (customer_id) WHERE l.kind = 'sale' GROUP BY 1, 2
+  q20_merchandise_share_by_year:
+    request: {measures: [net_revenue, "net_revenue@merch_only", "net_revenue@share(merch_only)"], by: [year], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('year', l.invoiced_at) AS DATE), sum(l.amount), coalesce(sum(l.amount) FILTER (WHERE p.is_merch), 0),
+             coalesce(sum(l.amount) FILTER (WHERE p.is_merch), 0) / nullif(sum(l.amount), 0)
+      FROM lines l LEFT JOIN products p USING (stock_code) GROUP BY 1
+  # beyond the twenty questions: corners an analyst runs into
+  rfm_as_of_a_year_earlier:
+    # a dimension from a measure counts up to as_of, and so does the measure itself (no row after it is read); lapsed reads {as_of}: this
+    # request's day (until 8 Dec 2026 the dates of 2011 were written into the modifier, and this column was 0)
+    request: {measures: ["new_customers@frequent", "net_revenue@frequent", "new_customers@lapsed"], as_of: "2010-12-09"}
+    sql: |
+      WITH f AS (SELECT c.customer_id,
+                        (SELECT count(*) FROM invoices i WHERE i.customer_id = c.customer_id AND i.kind = 'sale'
+                           AND CAST(i.invoiced_at AS DATE) <= DATE '2010-12-09') AS f,
+                        (SELECT max(CAST(invoiced_at AS DATE)) FROM lines l WHERE l.customer_id = c.customer_id AND l.kind = 'sale'
+                           AND CAST(l.invoiced_at AS DATE) <= DATE '2010-12-09') AS last
+                 FROM customers c WHERE c.first_order_date <= DATE '2010-12-09')
+      SELECT count(*) FILTER (WHERE f >= 10),
+             (SELECT sum(amount) FROM lines WHERE customer_id IN (SELECT customer_id FROM f WHERE f >= 10)
+                                             AND CAST(invoiced_at AS DATE) <= DATE '2010-12-09'),
+             count(*) FILTER (WHERE last BETWEEN DATE '2010-12-09' - 364 AND DATE '2010-12-09' - 91)
+      FROM f
+  ltv_365_days_trimmed_and_capped_by_cohort_quarter:
+    # whales: above the 0.99 quantile of a customer's first-365-day net revenue within the cohort quarter
+    request: {measures: ["new_customers@D365", "new_customers@D365@no_whales", "ltv@D365", "ltv@D365@no_whales", "ltv@D365@capped"], by: [cohort_quarter], as_of: "2011-12-09"}
+    sql: |
+      WITH c AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('quarter', first_order_date) AS DATE) AS q FROM customers
+                 WHERE first_order_date <= DATE '2011-12-09' - 364),
+           s AS (SELECT c.q, c.customer_id, sum(l.amount) AS s FROM c JOIN lines l USING (customer_id)
+                 WHERE CAST(l.invoiced_at AS DATE) BETWEEN c.a AND c.a + 364 GROUP BY 1, 2),
+           h AS (SELECT q, quantile_cont(CAST(s AS DOUBLE), 0.99) AS h FROM s GROUP BY 1),
+           x AS (SELECT c.q, c.customer_id, coalesce(s.s, 0) AS s, s.s > h.h AS whale, h.h FROM c LEFT JOIN s USING (q, customer_id) JOIN h USING (q))
+      SELECT q, count(*), count(*) FILTER (WHERE NOT whale), sum(s) / count(*),
+             sum(s) FILTER (WHERE NOT whale) / count(*) FILTER (WHERE NOT whale), sum(least(s, h)) / count(*)
+      FROM x GROUP BY 1
+  retention_on_day_30_or_later_by_cohort_quarter:
+    request: {measures: ["new_customers@DAY29+", "buyers@DAY29+", "retention@DAY29+"], by: [cohort_quarter], as_of: "2011-12-09"}
+    sql: |
+      WITH c AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('quarter', first_order_date) AS DATE) AS q FROM customers
+                 WHERE first_order_date <= DATE '2011-12-09' - 29),
+           b AS (SELECT DISTINCT c.q, c.customer_id FROM c JOIN lines l USING (customer_id)
+                 WHERE l.kind = 'sale' AND CAST(l.invoiced_at AS DATE) BETWEEN c.a + 29 AND DATE '2011-12-09')
+      SELECT c.q, count(*), count(b.customer_id), count(b.customer_id) / count(*) FROM c LEFT JOIN b USING (q, customer_id) GROUP BY 1
+  median_customer_by_country:
+    # every customer with lines counts, also one who only cancelled (a negative value)
+    request: {measures: [median_customer_value, buyers], by: [customer_country], sort: buyers, limit: 8, as_of: "2011-12-09"}
+    sql: |
+      WITH s AS (SELECT c.country, l.customer_id, sum(l.amount) AS v, bool_or(l.kind = 'sale') AS bought
+                 FROM lines l JOIN customers c USING (customer_id) GROUP BY 1, 2)
+      SELECT country, quantile_cont(CAST(v AS DOUBLE), 0.5), count(*) FILTER (WHERE bought) FROM s GROUP BY 1 ORDER BY 3 DESC, 1 LIMIT 8
+  return_rate_by_the_customers_country:
+    request: {measures: [return_rate], by: [customer_country], sort: return_rate, limit: 5, as_of: "2011-12-09"}
+    sql: |
+      SELECT c.country, coalesce(-sum(l.amount) FILTER (WHERE l.kind = 'return'), 0) / nullif(coalesce(sum(l.amount) FILTER (WHERE l.kind = 'sale'), 0), 0)
+      FROM lines l LEFT JOIN customers c USING (customer_id) GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1 LIMIT 5
+  first_quarter_2011_by_cohort_quarter:
+    # lines of the period whose customer had already made the first order
+    request: {measures: [net_revenue, buyers], by: [cohort_quarter], period: ["2011-01-01", "2011-03-31"], as_of: "2011-12-09"}
+    sql: |
+      SELECT CAST(date_trunc('quarter', c.first_order_date) AS DATE), sum(l.amount), count(DISTINCT l.customer_id) FILTER (WHERE l.kind = 'sale')
+      FROM lines l JOIN customers c USING (customer_id)
+      WHERE CAST(l.invoiced_at AS DATE) BETWEEN DATE '2011-01-01' AND DATE '2011-03-31' AND CAST(l.invoiced_at AS DATE) >= c.first_order_date
+      GROUP BY 1
+  top_decile_by_guest_and_identified:
+    # guests have no customer: no score, so a trim keeps them unless it says unranked: drop (top_decile does); the note
+    # NOT_RANKED says which (until 8 Dec 2026 the whole guest revenue passed the trim, with no note)
+    request: {measures: ["net_revenue@top_decile", "net_revenue@no_whales"], by: [identified], as_of: "2011-12-09"}
+    sql: |
+      WITH s AS (SELECT customer_id, sum(amount) AS v FROM lines WHERE customer_id IS NOT NULL GROUP BY 1),
+           o AS (SELECT customer_id FROM s WHERE v < (SELECT quantile_cont(CAST(v AS DOUBLE), 0.9) FROM s)),
+           w AS (SELECT customer_id FROM s WHERE v > (SELECT quantile_cont(CAST(v AS DOUBLE), 0.99) FROM s))
+      SELECT customer_id IS NOT NULL,
+             coalesce(sum(amount) FILTER (WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT customer_id FROM o)), 0),
+             sum(amount) FILTER (WHERE customer_id IS NULL OR customer_id NOT IN (SELECT customer_id FROM w))
+      FROM lines GROUP BY 1
+  rolling_months_are_calendar_months:
+    # a window ending on a month's last day is n whole months. Before 5 Dec 2026 one ending on 28 February started on
+    # 29 January (30 April: on 31 March), and this control differed in February, April, June, September and November.
+    request: {measures: ["net_revenue@last(1, month)", "buyers@last(3, month)"], by: [month], period: ["2011-01-01", "2011-11-30"], as_of: "2011-12-09"}
+    sql: |
+      WITH m AS (SELECT DISTINCT CAST(date_trunc('month', invoiced_at) AS DATE) AS m FROM lines
+                 WHERE CAST(invoiced_at AS DATE) BETWEEN DATE '2011-01-01' AND DATE '2011-11-30')
+      SELECT m.m,
+             (SELECT sum(amount) FROM lines WHERE CAST(date_trunc('month', invoiced_at) AS DATE) = m.m),
+             (SELECT count(DISTINCT customer_id) FROM lines WHERE kind = 'sale'
+                AND CAST(date_trunc('month', invoiced_at) AS DATE) BETWEEN CAST(m.m - INTERVAL 2 MONTH AS DATE) AND m.m)
+      FROM m
+
+  # December 2010's customers have lived 365 days as of 9 December 2011 only up to the 10th: ltv@D365 counts them alone
+  # (a note says so, complete() is false in that row), and the average over the cohort months, weighted by the customers
+  # who lived the window, leaves that row out (Amplitude's and Mixpanel's average over complete cohorts)
+  ltv_365_days_with_the_incomplete_cohort_marked:
+    request:
+      measures: ["ltv@D365", "new_customers@D365", new_customers, whole, average]
+      by: [cohort_month]
+      cohort: ["2010-01-01", "2010-12-31"]
+      as_of: "2011-12-09"
+      formulas: {whole: "complete(ltv@D365)", average: "average(ltv@D365, new_customers@D365)"}
+    sql: |
+      WITH c AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('month', first_order_date) AS DATE) AS m FROM customers
+                 WHERE first_order_date BETWEEN DATE '2010-01-01' AND DATE '2010-12-31'),
+           n AS (SELECT m, count(*) AS n, count(*) FILTER (WHERE a <= DATE '2010-12-10') AS n365 FROM c GROUP BY 1),
+           v AS (SELECT c.m, sum(l.amount) AS v FROM lines l JOIN c USING (customer_id)
+                 WHERE c.a <= DATE '2010-12-10' AND CAST(l.invoiced_at AS DATE) BETWEEN c.a AND c.a + 364 GROUP BY 1),
+           x AS (SELECT n.m, n.n, n.n365, coalesce(v.v, 0) AS v, last_day(n.m) <= DATE '2010-12-10' AS whole FROM n LEFT JOIN v USING (m))
+      SELECT m, v / n365, n365, n, whole, (SELECT sum(v) / sum(n365) FROM x WHERE whole) FROM x
+
+  # retention relative to the step before: the buyers of a month of life over those of the month before, in each cohort
+  retention_relative_to_the_previous_month_of_life:
+    request:
+      measures: [buyers, step]
+      by: [cohort_month, life_month]
+      cohort: ["2009-12-01", "2010-03-31"]
+      as_of: "2011-12-09"
+      formulas: {step: "buyers / nullif(previous(buyers), 0)"}
+    sql: |
+      WITH u AS (SELECT customer_id, first_order_date AS a, CAST(date_trunc('month', first_order_date) AS DATE) AS m FROM customers
+                 WHERE first_order_date BETWEEN DATE '2009-12-01' AND DATE '2010-03-31'),
+           x AS (SELECT u.m, CAST((CAST(l.invoiced_at AS DATE) - u.a) // 30 AS INTEGER) AS k, l.customer_id
+                 FROM lines l JOIN u USING (customer_id) WHERE l.kind = 'sale' AND CAST(l.invoiced_at AS DATE) >= u.a),
+           b AS (SELECT m, k, count(DISTINCT customer_id) AS b FROM x
+                 WHERE least(CAST(m + INTERVAL 1 MONTH AS DATE) - 1, DATE '2010-03-31', DATE '2011-12-09') + k * 30 + 29 <= DATE '2011-12-09'
+                 GROUP BY 1, 2)
+      SELECT m, k, b, b / nullif(lag(b) OVER (PARTITION BY m ORDER BY k), 0) FROM b

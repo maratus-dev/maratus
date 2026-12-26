@@ -1,0 +1,96 @@
+metrics:
+  - name: new_customers
+    label: New customers
+    type: simple
+    type_params:
+      measure: customer_count
+
+  - name: customers_d7
+    label: Customers who have lived 7 days by as_of
+    type: simple
+    type_params:
+      measure: customer_count
+    filter: |
+      {{ TimeDimension('customer__first_order_date', 'day') }} <= date '2026-03-20' - 6
+
+  - name: revenue_d7
+    label: Revenue on days of life 1..7 of customers who have lived 7 days
+    type: simple
+    type_params:
+      measure: revenue
+    filter: |
+      {{ TimeDimension('customer__first_order_date', 'day') }} <= date '2026-03-20' - 6
+      and {{ TimeDimension('order__order_date', 'day') }} >= {{ TimeDimension('customer__first_order_date', 'day') }}
+      and {{ TimeDimension('order__order_date', 'day') }} <= {{ TimeDimension('customer__first_order_date', 'day') }} + interval 6 day
+
+  - name: arpu_d7
+    type: ratio
+    type_params:
+      numerator: revenue_d7
+      denominator: customers_d7
+
+
+  - name: customers_d30
+    label: Customers who have lived 30 days by as_of
+    type: simple
+    type_params:
+      measure: customer_count
+    filter: |
+      {{ TimeDimension('customer__first_order_date', 'day') }} <= date '2026-03-20' - 29
+
+  - name: revenue_d30
+    label: Revenue on days of life 1..30 of customers who have lived 30 days
+    type: simple
+    type_params:
+      measure: revenue
+    filter: |
+      {{ TimeDimension('customer__first_order_date', 'day') }} <= date '2026-03-20' - 29
+      and {{ TimeDimension('order__order_date', 'day') }} >= {{ TimeDimension('customer__first_order_date', 'day') }}
+      and {{ TimeDimension('order__order_date', 'day') }} <= {{ TimeDimension('customer__first_order_date', 'day') }} + interval 29 day
+
+  - name: arpu_d30
+    type: ratio
+    type_params:
+      numerator: revenue_d30
+      denominator: customers_d30
+
+  - name: retained_day30
+    label: Customers who have lived 30 days and ordered on day of life 30
+    type: simple
+    type_params:
+      measure: ordering_customers
+    filter: |
+      {{ TimeDimension('customer__first_order_date', 'day') }} <= date '2026-03-20' - 29
+      and {{ TimeDimension('order__order_date', 'day') }} = {{ TimeDimension('customer__first_order_date', 'day') }} + interval 29 day
+
+  - name: retention_day30
+    type: ratio
+    type_params:
+      numerator: retained_day30
+      denominator: customers_d30
+
+  - name: whale_threshold_d30
+    label: 0.99 quantile of the day-30 revenue of customers of a cohort month
+    type: simple
+    type_params:
+      measure: score_d30_p99
+
+  - name: revenue_d30_no_whales
+    type: simple
+    type_params:
+      measure: score_d30_sum
+    filter: |
+      {{ Dimension('customer_score__score_d30') }} <= {{ Metric('whale_threshold_d30', group_by=['cohort']) }}
+
+  - name: customers_d30_no_whales
+    type: simple
+    type_params:
+      measure: scored_customers
+    filter: |
+      {{ Dimension('customer_score__score_d30') }} <= {{ Metric('whale_threshold_d30', group_by=['cohort']) }}
+
+  - name: arpu_d30_no_whales
+    type: ratio
+    type_params:
+      numerator: revenue_d30_no_whales
+      denominator: customers_d30_no_whales

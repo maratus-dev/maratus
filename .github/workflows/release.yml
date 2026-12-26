@@ -1,0 +1,72 @@
+# A release published on GitHub (tag vX.Y.Z) goes to PyPI by trusted publishing: PyPI believes this workflow of this repository, and there is no token anywhere.
+# Actions are pinned by commit, the version beside it: a tag can be moved, a commit cannot.
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1            # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0        # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: The tag is the version of the package
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python - <<'PY'
+          import os, re, sys, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          inside = re.search(r'__version__ = "([^"]+)"', Path("src/maratus/_version.py").read_text())[1]
+          tag = os.environ["TAG"]
+          if not tag == f"v{version}" == f"v{inside}":
+              sys.exit(f"the tag is {tag}, pyproject.toml says {version}, _version.py says {inside}: the tag must be v and the version, the same in all three")
+          print(f"releasing {version}")
+          PY
+      - name: Build
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: The wheel works in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install "$(ls "$PWD"/dist/*.whl)[duckdb]"
+          cd "$RUNNER_TEMP"
+          clean/bin/python -m maratus demo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9     # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi                          # the name PyPI was told; it may ask a person to approve
+      url: https://pypi.org/p/maratus
+    permissions:
+      id-token: write                     # to prove to PyPI which workflow this is; no other job has it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

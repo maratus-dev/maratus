@@ -1,0 +1,259 @@
+# New York City budget and financial plan: eight published tables (views.sql only loads them). Statements are in millions, budgets in dollars.
+# Every table that holds several publications of a record says so (`versions`), so two publications are never added up.
+name: nyc_finance
+
+# The city's fiscal year starts on 1 July. The engine's `fiscal_year` key is the first day of the year (2026-07-01 is what the city calls FY2027).
+calendar:
+  fiscal_year_start: july
+
+facts:
+  # monthly statements: a row per publication, month, line or agency, and "Current" month or "Year-to-Date"
+  stmt_revenue:
+    table: stmt_revenue
+    date: "make_date(fisc_yr - CASE WHEN month(try_strptime(mnth, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mnth, '%B')), 1)"
+    grain: month
+    gaps: empty
+    versions: {version: pub_dt, per: [fisc_yr, mnth], lines: [curr_ytd, dscrpt]}
+    needs_one: curr_ytd        # a row is a month's figure or the year's to date
+  stmt_obligation:
+    table: stmt_obligation
+    date: "make_date(fisc_yr - CASE WHEN month(try_strptime(mnth, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mnth, '%B')), 1)"
+    grain: month
+    gaps: empty
+    versions: {version: pub_dt, per: [fisc_yr, mnth], lines: [curr_ytd, agen]}
+    needs_one: curr_ytd
+  stmt_ps:
+    table: stmt_ps
+    date: "make_date(fisc_yr - CASE WHEN month(try_strptime(mnth, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mnth, '%B')), 1)"
+    grain: month
+    gaps: empty
+    versions: {version: pub_dt, per: [fisc_yr, mnth], lines: [curr_ytd, agen]}
+    needs_one: curr_ytd
+  # the same revenue rows, every publication kept: what a publication says about itself
+  revenue_statements: {table: stmt_revenue, date: "make_date(fisc_yr - CASE WHEN month(try_strptime(mnth, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mnth, '%B')), 1)"}
+  # cash flow and forecast: each publication gives its year anew; months still to come are dated ahead
+  cash:
+    table: cash_flow
+    date: "CASE WHEN mon = 'Post June' THEN make_date(fy, 6, 30) ELSE make_date(fy - CASE WHEN month(try_strptime(mon, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mon, '%B')), 1) END"
+    grain: month
+    gaps: empty
+    ahead: true
+    versions: {version: [pub_dt, fisc_yr], per: [fy, mon], lines: [infl_outfl, dscrpt]}
+    joins: {statements: pub_dt}
+  forecast:
+    table: forecast
+    date: "CASE WHEN mon = 'Post June' THEN make_date(fy, 6, 30) ELSE make_date(fy - CASE WHEN month(try_strptime(mon, '%B')) >= 7 THEN 1 ELSE 0 END, month(try_strptime(mon, '%B')), 1) END"
+    grain: month
+    gaps: empty
+    ahead: true
+    versions: {version: [pub_dt, fisc_yr], per: fy, lines: [mon, rev_exp, dscrpt]}
+
+  # budgets: a publication gives a year's budget anew (label fiscal_year); the date of a row is the start of that year
+  expense:
+    table: expense
+    date: "make_date(fiscal_year - 1, 7, 1)"
+    versions: {version: publication_date, per: fiscal_year, lines: [agency_number, unit_appropriation_number, budget_code_number, object_class_number, object_code, intra_city_purchase_code, responsibility_center_code, personal_service_other_than_personal_service_indicator, financial_plan_savings_flag]}
+    joins: {agencies: agency_number}
+  revbudget:
+    table: revbudget
+    date: "make_date(fiscal_year - 1, 7, 1)"
+    versions: {version: &published "CAST(coalesce(try_strptime(publication_date, '%Y %m %d'), try_strptime(publication_date, '%Y%m%d')) AS DATE)", per: fiscal_year, lines: [agency_number, revenue_category, revenue_class_code, budget_code, revenue_source, fundind_source_name]}
+  # the same expense budget under the year each column speaks of (table budget_by_year)
+  budget_year:
+    table: budget_by_year
+    date: "make_date(fy - 1, 7, 1)"
+    versions: {version: published, per: [fy, part], lines: [agency_number, unit_appropriation_number, budget_code_number, object_class_number, object_code, intra_city_purchase_code, responsibility_center_code, personal_service_other_than_personal_service_indicator, financial_plan_savings_flag]}
+    joins: {agencies: agency_number}
+  # every publication's rows, to name each agency by its latest name
+  expense_names: {table: expense, date: publication_date}
+  # audited actuals: one row per year, category and class
+  # the file has a total row up to 2021 only: the parts are read
+  actuals:
+    table: actuals
+    date: "make_date(fiscal_year - 1, 7, 1)"
+    grain: fiscal_year
+    stored_totals: {revenue_category: {values: TOTAL CITYWIDE REVENUES, default: parts}}
+
+tables:
+  # In the expense file `adopted` and `current modified` are the year before the label, `financial plan` is the label's year: one table
+  # by the year each amount is about.
+  budget_by_year:
+    union:
+      column: part
+      columns: [fy, published, amount, adopted, agency_number, unit_appropriation_number, budget_code_number, object_class_number, object_code, intra_city_purchase_code, responsibility_center_code, personal_service_other_than_personal_service_indicator, financial_plan_savings_flag]
+      parts:
+        plan: {table: expense, columns: {fy: fiscal_year, published: publication_date, amount: financial_plan_amount, adopted: null}}
+        modified:
+          table: expense
+          columns: {fy: "fiscal_year - 1", published: publication_date, amount: current_modified_budget_amount, adopted: adopted_budget_amount}
+  statements:
+    groups:
+      of: revenue_statements
+      per: pub_dt
+      columns: {through: {agg: max, expr: "(month(try_strptime(mnth, '%B')) + 5) % 12 + 1"}}
+  agencies:
+    groups:
+      of: expense_names
+      per: agency_number
+      order: [publication_date]
+      columns: {latest_name: {agg: last, expr: agency_name}}
+
+dimensions:
+  statement: {facts: {stmt_revenue: pub_dt, stmt_obligation: pub_dt, stmt_ps: pub_dt, cash: pub_dt, forecast: pub_dt}, type: date,
+              description: the publication (upload) date of a statement}
+  period_type: {facts: {stmt_revenue: curr_ytd, stmt_obligation: curr_ytd, stmt_ps: curr_ytd}, description: Current month or Year-to-Date}
+  revenue_line: {facts: {stmt_revenue: dscrpt}}
+  agency: {facts: {stmt_obligation: agen, stmt_ps: agen}, description: agency as the statements name it}
+  revenue_source:
+    facts:
+      stmt_revenue: |
+        CASE WHEN dscrpt = 'General Property Tax' THEN '01 Real property tax'
+             WHEN dscrpt = 'Personal Income Tax' THEN '02 Personal income tax'
+             WHEN dscrpt = 'General Sales Tax' THEN '03 Sales tax'
+             WHEN dscrpt IN ('General Corporation Tax', 'Banking Corporation Tax', 'Unincorporated Business Tax') THEN '04 Business taxes'
+             WHEN dscrpt LIKE '%Tax%' OR dscrpt IN ('Star Program', 'Second Home Surcharge', 'Tax Audit Revenues') THEN '05 Other taxes and audits'
+             WHEN dscrpt LIKE 'Federal Grants%' THEN '07 Federal grants'
+             WHEN dscrpt LIKE 'State Grants%' THEN '08 State grants'
+             WHEN dscrpt IN ('Other Categorical Grants', 'Unrestricted Intgvt. Aid', 'Inter-Fund Revenues', 'Disallowances') THEN '09 Other grants, aid, transfers'
+             ELSE '06 Miscellaneous (charges, fines, water, interest)' END
+  agency_number: {facts: {expense: agency_number, revbudget: agency_number, budget_year: agency_number}}
+  agency_name: {facts: {expense: agency_name, revbudget: agency_name}}
+  budget_fy: {facts: {expense: fiscal_year, revbudget: fiscal_year}, description: the label fiscal_year of the publication (see SOURCE and the questions file)}
+  publication: {facts: {expense: publication_date, revbudget: *published, budget_year: published}, type: date}
+  object_code_name: {facts: {expense: object_code_name}}
+  funding_source: {facts: {revbudget: fundind_source_name}}
+  # the fiscal year both budget and actuals are about, under one name
+  fy: {facts: {stmt_revenue: fisc_yr, revbudget: fiscal_year, actuals: fiscal_year, cash: fy, forecast: fy, budget_year: fy}}
+  vintage: {facts: {cash: fisc_yr, forecast: fisc_yr}, description: "fisc_yr as published: 2026, or 2026_APR in the upload of four statements"}
+  version:
+    facts:
+      budget_year: "CASE WHEN part = 'modified' THEN 'modified budget' WHEN month(published) = 6 THEN 'adopted budget' ELSE 'financial plan before adoption' END"
+  intra_city:
+    facts:
+      expense: "CASE WHEN coalesce(trim(intra_city_purchase_code), '') <> '' THEN 'intra-city' ELSE 'other' END"
+      budget_year: "CASE WHEN coalesce(trim(intra_city_purchase_code), '') <> '' THEN 'intra-city' ELSE 'other' END"
+      revbudget: "CASE WHEN fundind_source_name = 'Intra-City' THEN 'intra-city' ELSE 'other' END"
+  # the eight categories of the audited actuals, onto which the budget's numbered categories are mapped
+  category:
+    facts:
+      actuals: |
+        CASE revenue_category WHEN 'Taxes' THEN '1 Taxes' WHEN 'Miscellaneous Revenue' THEN '2 Miscellaneous revenue'
+             WHEN 'Federal Categorical Grants' THEN '3 Federal categorical grants' WHEN 'State Categorical Grants' THEN '4 State categorical grants'
+             WHEN 'Other Categorical Grants' THEN '5 Other categorical grants' WHEN 'Unrestricted Intergovernmental Aid' THEN '6 Unrestricted intergovernmental aid'
+             WHEN 'Disallowance of Categorical Grants' THEN '7 Disallowance of grants' WHEN 'Capital IFA' THEN '8 Transfers (capital IFA)' END
+      revbudget: |
+        CASE WHEN revenue_category = 20 THEN '1 Taxes' WHEN revenue_category IN (21, 22, 23, 24, 29) THEN '2 Miscellaneous revenue'
+             WHEN revenue_category = 25 THEN '3 Federal categorical grants' WHEN revenue_category = 26 THEN '4 State categorical grants'
+             WHEN revenue_category = 27 THEN '5 Other categorical grants' WHEN revenue_category = 28 THEN '6 Unrestricted intergovernmental aid'
+             WHEN revenue_category = 60 THEN '7 Disallowance of grants' WHEN revenue_category = 70 THEN '8 Transfers (capital IFA)' END
+  actual_category: {facts: {actuals: revenue_category}}
+
+  agency_title: {table: agencies, expr: latest_name, description: the agency's latest name in the budget files}
+  fiscal_month:
+    facts:
+      stmt_revenue: "(month(try_strptime(mnth, '%B')) + 5) % 12 + 1"
+      cash: "(month(try_strptime(mon, '%B')) + 5) % 12 + 1"
+
+      forecast: "(month(try_strptime(mon, '%B')) + 5) % 12 + 1"
+  # the month a statement closes: the revenue statement of the same upload, or the suffix of fisc_yr where one upload holds several
+  own_month: {facts: {cash: "CASE WHEN length(fisc_yr) > 4 THEN (month(try_strptime(right(fisc_yr, 3), '%b')) + 5) % 12 + 1 END"}}
+  upload_month: {table: statements, expr: through}
+  statement_month: {expr: "coalesce({own_month}, {upload_month})"}
+  months_ahead: {expr: "{fiscal_month} - {statement_month}"}
+  # budget codes: a code is agency + unit of appropriation + budget code
+  code: {table: expense, expr: "agency_number || '/' || unit_appropriation_number || '/' || budget_code_number"}
+  code_old: {measure: adopted@label2027, per: code}
+  code_new: {measure: planned@label2027, per: code}
+  step:
+    expr: "CASE WHEN {code_old} = 0 AND {code_new} = 0 THEN '6 zero in both' WHEN {code_old} = 0 THEN '1 new' WHEN {code_new} = 0 THEN '2 ended' WHEN {code_new} > {code_old} THEN '3 increased' WHEN {code_new} < {code_old} THEN '4 decreased' ELSE '5 unchanged' END"
+
+measures:
+  # revenue statement, millions, net of intra-city. "Current" adds up over months; "Year-to-Date" is a level (kind: stock).
+  revenue_actual: {fact: stmt_revenue, agg: sum, expr: act, where: "curr_ytd = 'Current' AND dscrpt <> 'Intra-City Revenue'"}
+  revenue_plan: {fact: stmt_revenue, agg: sum, expr: plan, where: "curr_ytd = 'Current' AND dscrpt <> 'Intra-City Revenue'"}
+  revenue_ytd: {fact: stmt_revenue, agg: sum, expr: act, kind: stock, where: "curr_ytd = 'Year-to-Date' AND dscrpt <> 'Intra-City Revenue'"}
+  revenue_ytd_plan: {fact: stmt_revenue, agg: sum, expr: plan, kind: stock, where: "curr_ytd = 'Year-to-Date' AND dscrpt <> 'Intra-City Revenue'"}
+  # spending statement (obligations): the intra-city elimination is a negative line that stays in the city total, and is not an agency
+  spend_ytd: {fact: stmt_obligation, agg: sum, expr: act, kind: stock, where: "curr_ytd = 'Year-to-Date'"}
+  spend_ytd_plan: {fact: stmt_obligation, agg: sum, expr: plan, kind: stock, where: "curr_ytd = 'Year-to-Date'"}
+  agency_spend_ytd: {fact: stmt_obligation, agg: sum, expr: act, kind: stock, where: "curr_ytd = 'Year-to-Date' AND agen <> 'Intra-City Expenses'"}
+  agency_spend_plan: {fact: stmt_obligation, agg: sum, expr: plan, kind: stock, where: "curr_ytd = 'Year-to-Date' AND agen <> 'Intra-City Expenses'"}
+  ps_ytd: {fact: stmt_ps, agg: sum, expr: act, kind: stock, where: "curr_ytd = 'Year-to-Date'"}
+  ps_ytd_plan: {fact: stmt_ps, agg: sum, expr: plan, kind: stock, where: "curr_ytd = 'Year-to-Date'"}
+  # the date a statement month was published (one publication per month in the revenue statement, except December 2020)
+  statement_date: {fact: stmt_revenue, agg: max, expr: pub_dt, where: "curr_ytd = 'Year-to-Date'"}
+  agency_spend_month: {fact: stmt_obligation, agg: sum, expr: act, kind: stock, where: "curr_ytd = 'Current' AND agen <> 'Intra-City Expenses'"}
+  agency_spend_month_plan: {fact: stmt_obligation, agg: sum, expr: plan, kind: stock, where: "curr_ytd = 'Current' AND agen <> 'Intra-City Expenses'"}
+  # cash flow: balances are levels, flows add up; a balance nobody published is unknown, not 0
+  closing_balance: {fact: cash, agg: sum, expr: amt, kind: stock, where: "dscrpt = 'Ending Balance'", guard: "balances > 0"}
+  balances: {fact: cash, agg: count, where: "dscrpt = 'Ending Balance'"}
+  opening_balance: {fact: cash, agg: sum, expr: amt, kind: stock, where: "dscrpt = 'Beginning Balance'"}
+  inflows: {fact: cash, agg: sum, expr: amt, where: "infl_outfl LIKE 'Inflows%'"}
+  outflows: {fact: cash, agg: sum, expr: amt, where: "infl_outfl LIKE 'Outflows%'"}
+  # forecast table: revenue and spending by month of the year, Post June included
+  year_revenue: {fact: forecast, agg: sum, expr: amt, where: "rev_exp = 'Revenues'"}
+  year_spend: {fact: forecast, agg: sum, expr: amt, where: "rev_exp = 'Expenditures'"}
+  revenue_post_june: {fact: forecast, agg: sum, expr: amt, where: "rev_exp = 'Revenues' AND mon = 'Post June'"}
+  # expense budget, dollars: a level in a publication. adopted and modified are the year before the label, plan is the label's year.
+  adopted: {fact: expense, agg: sum, expr: adopted_budget_amount}
+  modified: {fact: expense, agg: sum, expr: current_modified_budget_amount}
+  planned: {fact: expense, agg: sum, expr: financial_plan_amount}
+  adopted_positions: {fact: expense, agg: sum, expr: adopted_budget_position}
+  modified_positions: {fact: expense, agg: sum, expr: current_modified_budget_position}
+  planned_positions: {fact: expense, agg: sum, expr: financial_plan_position}
+  # revenue budget, dollars
+  rb_adopted: {fact: revbudget, agg: sum, expr: adopted_budget_amount, guard: "rb_lines > 0"}
+  rb_modified: {fact: revbudget, agg: sum, expr: current_modified_budget_amount}
+  rb_year2: {fact: revbudget, agg: sum, expr: year_2_revenue_amount}
+
+  # the revenue lines of the two period types in one measure, for a request broken down by period_type
+  rev_act: {fact: stmt_revenue, agg: sum, expr: act, kind: stock, where: "dscrpt <> 'Intra-City Revenue'"}
+  rev_plan: {fact: stmt_revenue, agg: sum, expr: plan, kind: stock, where: "dscrpt <> 'Intra-City Revenue'"}
+  rb_lines: {fact: revbudget, agg: count}
+  # the month a statement closes, as a number (1 = July)
+  closed_through: {fact: stmt_revenue, agg: max, expr: "(month(try_strptime(mnth, '%B')) + 5) % 12 + 1", where: "curr_ytd = 'Year-to-Date'"}
+  ytd_through: {fact: stmt_obligation, agg: max, expr: "(month(try_strptime(mnth, '%B')) + 5) % 12 + 1", where: "curr_ytd = 'Year-to-Date'"}
+  month_number: {fact: cash, agg: max, expr: "(month(try_strptime(mon, '%B')) + 5) % 12 + 1"}
+  # is a month of the cash flow closed, the next one (its balance has never moved afterwards) or a forecast
+  balance_kind: {expr: "CASE WHEN month_number <= closed_through@total(month) THEN 'actual' WHEN month_number = closed_through@total(month) + 1 THEN 'balance probably known' ELSE 'forecast' END"}
+  # audited actuals, millions
+  actual_revenue: {fact: actuals, agg: sum, expr: revenue_amount, guard: "actual_lines > 0"}
+  actual_lines: {fact: actuals, agg: count}
+  # the expense budget by the year it is about: the plan of the year's own publications, the adopted and modified of the next year's
+  year_budget: {fact: budget_year, agg: sum, expr: amount, guard: "year_parts <= 1", description: "plan in the year's own publications, modified budget in the next year's"}
+  # a publication holds a year's plan or its modified budget, never both: without `publication` in `by` the two would be added
+  year_parts: {fact: budget_year, agg: count_distinct, expr: part}
+  budget_adopted: {fact: budget_year, agg: sum, expr: adopted, where: "part = 'modified'"}
+  budget_modified: {fact: budget_year, agg: sum, expr: amount, where: "part = 'modified'", guard: "modified_lines > 0"}
+  modified_lines: {fact: budget_year, agg: count, where: "part = 'modified'"}
+  # agencies over their adopted budget, year by year
+  overrun: {expr: "budget_modified - budget_adopted"}
+  overrun_pct: {expr: "100.0 * overrun / nullif(budget_adopted, 0)"}
+  over_one: {expr: "CASE WHEN overrun > 0 THEN 1 END"}
+  years: {agg: count, of: overrun, per: fy}
+  years_over: {agg: count, of: over_one, per: fy}
+  smallest_overrun_pct: {agg: min, of: overrun_pct, per: fy}
+  largest_overrun_pct: {agg: max, of: overrun_pct, per: fy}
+  # budget bridge
+  budget_codes: {fact: expense, agg: count_distinct, expr: "{code}"}
+  # the month a statement closes, by its own suffix or by the revenue statement of the same upload
+  vintage_month: {fact: forecast, agg: max, expr: "CASE WHEN length(fisc_yr) > 4 THEN (month(try_strptime(right(fisc_yr, 3), '%b')) + 5) % 12 + 1 END"}
+  forecast_statement_month: {expr: "coalesce(vintage_month, closed_through@total(vintage))"}
+  # a month's balance in each statement against what it turned out to be: the balance in the statement that closes the month
+  forecast_error: {expr: "closing_balance - closing_balance@closing_statement@total(statement, vintage, months_ahead)@ignore(months_ahead)"}
+  abs_error: {expr: "abs(forecast_error)"}
+  low: {expr: "CASE WHEN forecast_error < 0 THEN 1 END"}
+  high: {expr: "CASE WHEN forecast_error > 0 THEN 1 END"}
+  forecasts: {agg: count, of: forecast_error, per: [statement, vintage, month]}
+  mean_abs_error: {agg: avg, of: abs_error, per: [statement, vintage, month]}
+  mean_error: {agg: avg, of: forecast_error, per: [statement, vintage, month]}
+  median_error: {agg: median, of: forecast_error, per: [statement, vintage, month]}
+  too_low: {agg: count, of: low, per: [statement, vintage, month]}
+  too_high: {agg: count, of: high, per: [statement, vintage, month]}
+
+modifiers:
+  net: {filters: {intra_city: [other]}}
+  intra: {filters: {intra_city: [intra-city]}}
+  label2027: {filters: {budget_fy: [2027]}}
+  overtime_codes: {filters: {object_code_name: [OVERTIME, OVERTIME UNIFORM FORCES, PY OVERTIME]}}
+  closing_statement: {filters: {months_ahead: [0]}}

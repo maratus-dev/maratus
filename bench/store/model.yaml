@@ -1,0 +1,145 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# The analytics model of a multi-category online store, on the public REES46 events (Oct 2019 - Apr 2020): the
+# questions of bench/store/SPEC.md. Tables are built upstream by bench/store/prepare.py; the data stays outside the
+# repository. bench/store/run.py runs the spec's requests.
+name: store
+
+tables:
+  users: {key: user_id}
+  products: {key: product_id}
+  # the same products in a second role: the product a user saw first
+  first_products: {table: products, key: product_id}
+
+# A user's life starts on the day they are first seen; a buyer's on the day of the first purchase.
+entity:
+  table: users
+  key: user_id
+  anchor: first_seen
+  anchors: {first_purchase: first_purchase}
+  joins: {first_products: first_product_id}
+
+facts:
+  events: {table: events, date: event_time, time: event_time, entity: user_id, not_null: user_id, joins: {products: product_id}}
+  purchases: {table: purchases, date: event_time, time: event_time, entity: user_id, not_null: user_id, joins: {products: product_id}}
+  # one row per user, dated by the first visit: the size of a cohort
+  users: {table: users, date: first_seen, entity: user_id}
+  # one row per buyer, dated by the first purchase: the size of a cohort of buyers
+  first_purchases: {table: users, date: first_purchase, entity: user_id}
+  # a product's price, from each change until the next one: derived by the engine from the events (a fact of changes),
+  # the highest price above 0 among a product's events at one moment; the price before each change is the product's
+  # previous row (until 15 Dec 2026 the table `prices` built by prepare.py, with its column previous_price)
+  prices:
+    changes: {of: events, key: product_id, value: price, where: "price > 0", pick: max}
+    joins: {products: product_id}
+    previous: {previous_price: price}
+    previous_per: product_id
+
+dimensions:
+  category: {table: products, expr: category, description: first level of the product's category}
+  brand: {table: products, expr: brand}
+  product: {table: products, expr: product_id}
+  first_category: {table: first_products, expr: category, description: category of the first product a user saw}
+  visit: {table: events, expr: user_session, description: the session of an event}
+  order: {table: purchases, expr: user_session, description: the purchases of one session are one order}
+  # the hour of the day and the day of the week (1 Monday .. 7 Sunday) are the engine's parts of a date, hour_of_day and
+  # day_of_week, keys of every fact: no dimension of their own
+  # a session's events, carts and purchases over all its events up to as_of
+  visit_events: {measure: events, per: visit}
+  visit_carts: {measure: carts, per: visit}
+  visit_purchases: {measure: purchase_events, per: visit}
+  # the items of an order, binned: 1, 2, 3-4, 5-9, 10 and more
+  order_items: {measure: items, per: order, bins: [1, 2, 3, 5, 10]}
+  # a buyer's orders in the first 30 days from the first purchase
+  orders_30d_after_first: {measure: orders@D30@anchor(first_purchase)}
+  # what a user bought in the request's period
+  electronics_spend: {measure: revenue@electronics, period: request}
+  appliances_spend: {measure: revenue@appliances, period: request}
+
+measures:
+  # events
+  events: {fact: events, agg: count}
+  views: {fact: events, agg: count, where: "event_type = 'view'"}
+  carts: {fact: events, agg: count, where: "event_type = 'cart'"}
+  purchase_events: {fact: events, agg: count, where: "event_type = 'purchase'"}
+  cart_value: {fact: events, agg: sum, expr: price, where: "event_type = 'cart'"}
+  visitors: {fact: events, agg: count_distinct, expr: user_id}
+  sessions: {fact: events, agg: count_distinct, expr: user_session}
+  session_events: {fact: events, agg: count, expr: user_session, description: events that belong to a session}
+  visit_start: {fact: events, agg: min, expr: "epoch(event_time)"}
+  visit_end: {fact: events, agg: max, expr: "epoch(event_time)"}
+  visit_minutes: {expr: "(visit_end - visit_start) / 60", description: minutes from the first event to the last}
+  median_session_minutes: {agg: median, of: visit_minutes, per: visit}
+  avg_session_minutes: {agg: avg, of: visit_minutes, per: visit}
+  sessions_per_visitor: {expr: "sessions / nullif(visitors, 0)"}
+  events_per_session: {expr: "session_events / nullif(sessions, 0)"}
+  stickiness: {expr: "visitors / nullif(visitors@last(30, day), 0)", description: DAU over MAU}
+  bounce_rate: {expr: "sessions@share(bounced)", description: share of sessions with one event}
+  # conversion
+  cart_rate: {expr: "carts / nullif(views, 0)"}
+  cart_to_purchase: {expr: "purchase_events / nullif(carts, 0)"}
+  view_to_purchase: {expr: "purchase_events / nullif(views, 0)"}
+  visitor_conversion: {expr: "buyers / nullif(visitors, 0)"}
+  session_conversion: {expr: "orders / nullif(sessions, 0)", description: share of sessions with a purchase}
+  abandonment_rate: {expr: "sessions@carted@abandoned / nullif(sessions@carted, 0)"}
+  # purchases
+  # a sum's volume: revenue is items times revenue per item (mix_rate splits it into volume, mix and rate)
+  revenue: {fact: purchases, agg: sum, expr: price, volume: items}
+  items: {fact: purchases, agg: count}
+  orders: {fact: purchases, agg: count_distinct, expr: user_session, description: purchases in one session are one order}
+  buyers: {fact: purchases, agg: count_distinct, expr: user_id}
+  aov: {expr: "revenue / nullif(orders, 0)"}
+  items_per_order: {expr: "items / nullif(orders, 0)"}
+  arppu: {expr: "revenue / nullif(buyers, 0)"}
+  orders_per_buyer: {expr: "orders / nullif(buyers, 0)"}
+  revenue_share: {expr: "revenue / nullif(revenue@total(category), 0)", description: share of a category in the revenue of its row}
+  brand_share: {expr: "revenue / nullif(revenue@total(brand), 0)", description: share of a brand in the revenue of its row}
+  order_revenue: {agg: sum, of: revenue, per: order}
+  median_order_value: {agg: median, of: revenue, per: order, description: median order (an order is a session's purchases)}
+  is_repeat_buyer: {expr: "CASE WHEN orders >= 2 THEN 1 ELSE 0 END"}
+  repeat_buyers: {agg: sum, of: is_repeat_buyer, per: entity, description: buyers with two orders or more in the row}
+  repeat_buyer_share: {expr: "repeat_buyers / nullif(buyers, 0)"}
+  order_share: {expr: "orders / nullif(orders@total(order_items), 0)", description: share of the orders of every size}
+  whale_revenue_share: {expr: "1 - revenue@no_whales / nullif(revenue, 0)", description: share of revenue from the top 1 % of buyers}
+  # cohorts
+  new_users: {fact: users, agg: count}
+  new_buyers: {fact: first_purchases, agg: count}
+  arpu: {expr: "revenue / nullif(new_users, 0)"}
+  conversion: {expr: "buyers / nullif(new_users, 0)", description: share of a cohort that bought}
+  retention: {expr: "visitors / nullif(new_users, 0)", description: share of a cohort that came back}
+  eventual_buyers: {fact: users, agg: count, expr: first_purchase, description: users who bought at some time}
+  days_to_first_purchase: {fact: users, agg: avg, expr: "date_diff('day', first_seen, first_purchase)"}
+  median_days_to_first_purchase: {fact: users, agg: median, expr: "date_diff('day', first_seen, first_purchase)"}
+  # prices: a product's price in force
+  priced_products: {fact: prices, agg: count, read: closing, description: products with a price at the end of the day}
+  avg_list_price: {fact: prices, agg: avg, expr: price, read: closing}
+  price_changes: {fact: prices, agg: count, read: started, where: "previous_price IS NOT NULL"}
+  price_cuts: {fact: prices, agg: count, read: started, where: "price < previous_price"}
+
+# view -> cart -> purchase within a day: per user; per session; the same product
+funnels:
+  purchase:
+    fact: events
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+    times: {hours_to_buy: {agg: median, unit: hours}}
+  session_purchase:
+    fact: events
+    per: visit
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  product_purchase:
+    fact: events
+    hold: product
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+
+modifiers:
+  electronics: {filters: {category: electronics}}
+  appliances: {filters: {category: appliances}}
+  no_whales: {trim: {measure: revenue, drop_above: 0.99}}
+  bounced: {where: "{visit_events} = 1", description: sessions with one event}
+  carted: {where: "{visit_carts} >= 1", description: sessions with a cart}
+  abandoned: {where: "{visit_carts} >= 1 AND {visit_purchases} = 0", description: sessions with a cart and no purchase}
+  repeat_30d: {where: "{orders_30d_after_first} >= 2", description: buyers with two orders or more in their first 30 days of buying}
+  electronics_buyer: {where: "{electronics_spend} > 0"}
+  cross_buyer: {where: "{electronics_spend} > 0 AND {appliances_spend} > 0", description: bought electronics and appliances in the period}

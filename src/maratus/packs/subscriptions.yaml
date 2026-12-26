@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: the standard measures of a subscription business, MRR and its movements, subscribers and churn.
+# Build a model on it:
+#
+#   extends: subscriptions
+#   map: {subscriptions: plan_periods, subscriptions.mrr: monthly_fee, customers: accounts, ...}
+#
+# Every table and column below is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack subscriptions` prints the map with all of them.
+#
+# The table of subscriptions holds a customer's price over time: one row in force per customer at a time, from
+# `started_on` until `ended_on` (that day not included; empty: still open). A change of price ends a row and starts the
+# next one on the same day. The engine reads each row's previous row of the same customer (`previous`), as ChartMogul
+# counts the movements: a row that starts on the day the previous one, which had MRR, ended is a change of price
+# (expansion or contraction); a row after a gap following a row with MRR is a reactivation; any other row is new (the
+# customer's first row, or the first paid one after a free trial). Only the row just before is read: a customer who
+# left, came back on a free trial and then paid is new again.
+# Then the MRR at the start of a period + new + reactivation + expansion - contraction - churned = the MRR at its end,
+# in every row of an answer.
+name: subscriptions
+
+entity: {table: customers, key: customer_id, anchor: signed_up_on}
+
+facts:
+  subscriptions:
+    table: subscriptions
+    entity: customer_id
+    from: started_on
+    to: ended_on
+    previous: {previous_mrr: mrr, previous_end: ended_on}     # of the customer's row before
+
+dimensions:
+  plan: {table: subscriptions, expr: plan, description: the plan of a subscription}
+  plan_then: {fact: subscriptions, expr: plan, description: "the customer's plan at the time of a row"}
+
+measures:
+  # states: read at the end of each row's last day (the start: at the end of the day before its first)
+  mrr: {fact: subscriptions, agg: sum, expr: mrr, description: monthly recurring revenue at the end}
+  mrr_at_start: {fact: subscriptions, agg: sum, expr: mrr, read: opening, description: monthly recurring revenue at the start}
+  subscribers: {fact: subscriptions, agg: count_distinct, expr: customer_id, description: customers with a subscription at the end}
+  subscribers_at_start: {fact: subscriptions, agg: count_distinct, expr: customer_id, read: opening, description: customers with a subscription at the start}
+  arr: {expr: "mrr * 12", description: annual recurring revenue}
+  arpa: {expr: "mrr / nullif(subscribers, 0)", description: MRR per subscribed customer}
+  # movements: rows that start or end in the row of the answer; a change of price: the previous row, with MRR, ended
+  # on the day this one starts
+  new_mrr: {fact: subscriptions, agg: sum, expr: mrr, read: started, where: "coalesce(previous_mrr, 0) = 0",
+            description: "MRR of new customers (their first row, or the first one with MRR)"}
+  reactivation_mrr: {fact: subscriptions, agg: sum, expr: mrr, read: started, where: "previous_mrr > 0 AND NOT coalesce(previous_end = started_on, FALSE)",
+                     description: "MRR of customers back after a gap"}
+  expansion_mrr: {fact: subscriptions, agg: sum, expr: "mrr - previous_mrr", read: started,
+                  where: "previous_end = started_on AND previous_mrr > 0 AND mrr > previous_mrr", description: MRR added by a higher price}
+  contraction_mrr: {fact: subscriptions, agg: sum, expr: "previous_mrr - mrr", read: started,
+                    where: "previous_end = started_on AND previous_mrr > 0 AND mrr < previous_mrr", description: MRR lost to a lower price}
+  ended_mrr: {fact: subscriptions, agg: sum, expr: mrr, read: ended, description: "MRR of the rows that end, by a change of price or a churn"}
+  replaced_mrr: {fact: subscriptions, agg: sum, expr: previous_mrr, read: started, where: "previous_end = started_on",
+                 description: MRR of the rows a change of price ended}
+  churned_mrr: {expr: "ended_mrr - replaced_mrr", description: MRR of the customers who left}
+  net_new_mrr: {expr: "new_mrr + reactivation_mrr + expansion_mrr - contraction_mrr - churned_mrr", description: the change of MRR from the start to the end}
+  new_subscribers: {fact: subscriptions, agg: count, read: started, where: "coalesce(previous_mrr, 0) = 0 AND NOT coalesce(previous_end = started_on, FALSE)",
+                    description: "new customers (a trial that turns paid on the day it ends is the same customer)"}
+  reactivated_subscribers: {fact: subscriptions, agg: count, read: started, where: "previous_mrr > 0 AND NOT coalesce(previous_end = started_on, FALSE)",
+                            description: customers back after a gap}
+  ended_subscriptions: {fact: subscriptions, agg: count, read: ended, description: rows that end}
+  price_changes: {fact: subscriptions, agg: count, read: started, where: "previous_end = started_on",
+                  description: "changes of price: rows that start on the day the customer's previous one ends (a trial turning paid too)"}
+  churned_subscribers: {expr: "ended_subscriptions - price_changes", description: customers who left}
+  churn_rate: {expr: "churned_subscribers / nullif(subscribers_at_start, 0)", description: customers who left per customer at the start}
+  mrr_churn_rate: {expr: "(churned_mrr + contraction_mrr) / nullif(mrr_at_start, 0)", description: gross MRR churn}
+  nrr: {expr: "(mrr_at_start + expansion_mrr - contraction_mrr - churned_mrr) / nullif(mrr_at_start, 0)",
+        description: "net revenue retention: the MRR of the customers at the start, at the end"}
+  grr: {expr: "(mrr_at_start - contraction_mrr - churned_mrr) / nullif(mrr_at_start, 0)", description: gross revenue retention}

@@ -1,0 +1,118 @@
+# US federal civilian workforce (OPM Federal Workforce Data): quarter-end headcount, accessions, separations.
+# The tables are plain views over the published Parquet files (check.py creates them); every column is text.
+name: federal_staff
+
+calendar: {fiscal_year_start: october}
+
+tables:
+  employment: {}
+  # department names, made from the employment rows: one code has two names, the later in alphabetical order is shown
+  departments: {groups: {of: snapshots, per: department_code, columns: {department: {agg: max, expr: department}}}, key: department_code}
+
+facts:
+  # one row per person at a quarter end: a level, not a flow
+  snapshots:
+    table: employment
+    date: "last_day(strptime(snapshot_yyyymm, '%Y%m')::DATE)"
+    grain: quarter
+    joins: {departments: department_code}
+  # the same rows as a state that holds from a quarter end to the next one: opening and closing levels of a period
+  onboard:
+    table: employment
+    from: "last_day(strptime(snapshot_yyyymm, '%Y%m')::DATE)"
+    to: "last_day(strptime(snapshot_yyyymm, '%Y%m')::DATE + INTERVAL 3 MONTH)"
+    joins: {departments: department_code}
+  accessions:
+    date: "strptime(personnel_action_effective_date_yyyymm, '%Y%m')::DATE"
+    grain: month
+    joins: {departments: department_code}
+  separations:
+    date: "strptime(personnel_action_effective_date_yyyymm, '%Y%m')::DATE"
+    grain: month
+    joins: {departments: department_code}
+
+dimensions:
+  department: {table: departments}
+  dept: {facts: {snapshots: department_code, onboard: department_code, accessions: department_code, separations: department_code}}
+  subelement: {facts: {snapshots: agency_subelement_code, onboard: agency_subelement_code}}
+  subelement_name: {facts: {snapshots: agency_subelement, onboard: agency_subelement}}
+  state: {facts: {snapshots: duty_station_state, onboard: duty_station_state}}
+  grade: {facts: {snapshots: "try_cast(grade AS INTEGER)"}}
+  pay_plan: {facts: {snapshots: pay_plan_code, onboard: pay_plan_code}}
+  work_schedule: {facts: {snapshots: work_schedule_code, onboard: work_schedule_code}}
+  separation_code: {facts: {separations: separation_category_code}}
+  separation_category: {facts: {separations: separation_category}}
+  drp: {facts: {separations: drp_indicator}}
+  accession_code: {facts: {accessions: accession_category_code}}
+  snapshot: {facts: {snapshots: snapshot_yyyymm}}
+  published_los: {facts: {snapshots: "try_cast(length_of_service_years AS DOUBLE)"}}
+  # years since the service computation date, at the month end of the row
+  new_staff:
+    facts:
+      snapshots: &new_snap "CASE WHEN date_diff('day', try_cast(service_computation_date_leave AS DATE), last_day(strptime(snapshot_yyyymm, '%Y%m')::DATE)) < 365.25 THEN 'under 1 year' WHEN try_cast(service_computation_date_leave AS DATE) IS NOT NULL THEN '1 year or more' END"
+      onboard: *new_snap
+      separations: "CASE WHEN date_diff('day', try_cast(service_computation_date_leave AS DATE), last_day(strptime(personnel_action_effective_date_yyyymm, '%Y%m')::DATE)) < 365.25 THEN 'under 1 year' WHEN try_cast(service_computation_date_leave AS DATE) IS NOT NULL THEN '1 year or more' END"
+
+measures:
+  # levels (quarter ends)
+  headcount: {fact: snapshots, agg: count, kind: stock, synonyms: [employees, on board]}
+  onboard: {fact: onboard, agg: count, read: closing, description: on board at the end of the period}
+  onboard_opening: {fact: onboard, agg: count, read: opening, description: on board at the end of the day before the period}
+  # the mean of the quarter-end headcounts of the period
+  avg_headcount: {agg: avg, of: headcount, per: quarter}
+  avg_onboard: {agg: avg, of: onboard, per: quarter}
+
+  # what an organisation's unit is called at a quarter end
+  unit_name: {fact: snapshots, agg: max, kind: stock, expr: agency_subelement}
+
+  # flows
+  accessions: {fact: accessions, agg: count}
+  new_hires: {fact: accessions, agg: count, where: "accession_category_code IN ('AC', 'AD', 'AE')"}
+  transfers_in: {fact: accessions, agg: count, where: "accession_category_code IN ('AA', 'AB')"}
+  separations: {fact: separations, agg: count}
+  transfers_out: {fact: separations, agg: count, where: "separation_category_code IN ('SA', 'SB')"}
+  leavers: {fact: separations, agg: count, where: "separation_category_code NOT IN ('SA', 'SB')", description: separations from government}
+  quits: {fact: separations, agg: count, where: "separation_category_code = 'SC'"}
+  drp_quits: {fact: separations, agg: count, where: "separation_category_code = 'SC' AND drp_indicator = 'Y'"}
+  drp_separations: {fact: separations, agg: count, where: "drp_indicator = 'Y'"}
+  retirements: {fact: separations, agg: count, where: "separation_category_code IN ('SD', 'SE', 'SG')"}
+  other_separations: {fact: separations, agg: count, where: "separation_category_code IN ('SH', 'SJ', 'SL')"}
+
+  # turnover
+  attrition_rate: {expr: "100.0 * separations / nullif(avg_headcount, 0)"}
+  leaving_rate: {expr: "100.0 * leavers / nullif(avg_headcount, 0)"}
+  quit_rate: {expr: "100.0 * quits / nullif(avg_headcount, 0)"}
+
+  # experience (years since the service computation date at the month end)
+  avg_service: {fact: snapshots, agg: avg, kind: stock, expr: &los "date_diff('day', try_cast(service_computation_date_leave AS DATE), last_day(strptime(snapshot_yyyymm, '%Y%m')::DATE)) / 365.25"}
+  median_service: {fact: snapshots, agg: median, kind: stock, expr: *los}
+
+  # occupations, ages, supervisors
+  stem: {fact: snapshots, agg: count, kind: stock, where: "stem_occupation = 'STEM OCCUPATIONS'"}
+  health: {fact: snapshots, agg: count, kind: stock, where: "stem_occupation = 'HEALTH OCCUPATIONS'"}
+  unspecified_occupation: {fact: snapshots, agg: count, kind: stock, where: "stem_occupation = 'UNSPECIFIED'"}
+  with_age: {fact: snapshots, agg: count, kind: stock, where: "age_bracket IN ('LESS THAN 20', '20-24', '25-29', '30-34', '35-39', '40-44', '45-49', '50-54', '55-59', '60-64', '65 OR MORE')"}
+  under_30: {fact: snapshots, agg: count, kind: stock, where: "age_bracket IN ('LESS THAN 20', '20-24', '25-29')"}
+  age_55_plus: {fact: snapshots, agg: count, kind: stock, where: "age_bracket IN ('55-59', '60-64', '65 OR MORE')"}
+  age_65_plus: {fact: snapshots, agg: count, kind: stock, where: "age_bracket = '65 OR MORE'"}
+  supervisors: {fact: snapshots, agg: count, kind: stock, where: "supervisory_status_code IN ('2', '4')"}
+  supervised: {fact: snapshots, agg: count, kind: stock, where: "supervisory_status_code IN ('5', '6', '7', '8')"}
+  per_supervisor: {expr: "1.0 * supervised / nullif(supervisors, 0)"}
+
+  # General Schedule grades
+  with_grade: {fact: snapshots, agg: count, kind: stock, where: "try_cast(grade AS INTEGER) IS NOT NULL"}
+  avg_grade: {fact: snapshots, agg: avg, kind: stock, expr: "try_cast(grade AS INTEGER)"}
+  median_grade: {fact: snapshots, agg: median, kind: stock, expr: "try_cast(grade AS INTEGER)"}
+  grades_13_15: {fact: snapshots, agg: count, kind: stock, where: "try_cast(grade AS INTEGER) BETWEEN 13 AND 15"}
+
+  # pay (annualized adjusted basic pay): redacted, empty and zero are no pay
+  with_pay: {fact: snapshots, agg: count, kind: stock, where: "try_cast(annualized_adjusted_basic_pay AS DOUBLE) > 0"}
+  avg_pay: {fact: snapshots, agg: avg, kind: stock, unit: USD, expr: &pay "nullif(try_cast(annualized_adjusted_basic_pay AS DOUBLE), 0)"}
+  median_pay: {fact: snapshots, agg: median, kind: stock, unit: USD, expr: *pay}
+  pay_total: {fact: snapshots, agg: sum, kind: stock, unit: USD, expr: *pay, volume: with_pay}
+  pay_per_head: {expr: "pay_total / nullif(with_pay, 0)"}
+
+modifiers:
+  full_time: {filters: {work_schedule: F}}
+  gs: {filters: {pay_plan: GS}}
+  located: {filters: {state: {not: [REDACTED, "(empty)", INVALID, NO DATA REPORTED]}}}

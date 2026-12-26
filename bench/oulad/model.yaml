@@ -1,0 +1,455 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# OULAD, the Open University Learning Analytics Dataset (UCI, CC BY 4.0): 22 course runs (module x presentation),
+# 32,593 registrations of 28,785 students, 10.6 million daily click rows. Tables are made by bench/oulad/prepare.py.
+#
+# Time is the day of the course: prepare.py maps course day d to 2000-01-03 + d for every run (2000-01-03 is a Monday),
+# so `day` is the course day, `week` the course week floor(d / 7) (week 0 starts on 2000-01-03), and every run lies on
+# the same dates. `month`, `quarter`, `year` mean nothing here. A run of length L has the days 0..L (the clicks reach
+# day L); the last day of any run is day 269 = 2000-09-28.
+name: oulad
+
+tables:
+  vle: {key: id_site}
+  assessments: {key: id_assessment}
+
+# The entity is a registration: one student on one course run. A final result, a withdrawal and the clicks belong to
+# a run, and 3,808 students have two runs or more; the person would mix them. Its life starts on day 0 of the run.
+# Two time axes of a registration: course_day / course_week count from day 0 of the run, and are
+# negative before it (clicks from day -25, registrations from day -322); registration_day / registration_week count
+# from the day the student registered (negative: clicks before it). Unlike `week`, they need no fake calendar.
+entity:
+  table: registrations
+  key: reg_id
+  anchor: course_start
+  axes: {course: course_start, registration: registered_on}
+
+facts:
+  # one row per registration on day 0: the size of a run's intake, the final results
+  students: {table: registrations, date: course_start, entity: reg_id}
+  # the same rows as intervals: registered from the registration day until the unregistration day (not included:
+  # a student who unregistered on day d is not registered on day d); still open without one, and never past the last
+  # day of the run. 45 registrations have no registration day: they are never registered.
+  enrolments:
+    table: registrations
+    entity: reg_id
+    from: registered_on
+    to: "course_start + date_unregistration"
+    latest_end: "course_start + length_days"
+  # the same registrations on the real calendar, where runs of one student overlap: the dataset gives a run's month only
+  # (B starts in February, J in October), so day 0 is taken as the first of that month; all runs of one month alike
+  runs:
+    table: registrations
+    entity: reg_id
+    from: "make_date(CAST(left(code_presentation, 4) AS INTEGER), CASE WHEN right(code_presentation, 1) = 'J' THEN 10 ELSE 2 END, 1) + date_registration"
+    to: "make_date(CAST(left(code_presentation, 4) AS INTEGER), CASE WHEN right(code_presentation, 1) = 'J' THEN 10 ELSE 2 END, 1) + date_unregistration"
+    latest_end: "make_date(CAST(left(code_presentation, 4) AS INTEGER), CASE WHEN right(code_presentation, 1) = 'J' THEN 10 ELSE 2 END, 1) + length_days"
+  clicks: {table: student_vle, date: click_on, entity: reg_id, joins: {vle: id_site}}
+  # dated by the day the work was handed in
+  submissions: {table: submissions, date: submitted_on, entity: reg_id, joins: {assessments: id_assessment}}
+  # the same rows dated by the assessment's due day (11 exams have none)
+  submissions_due: {table: submissions, date: due_on, entity: reg_id, joins: {assessments: id_assessment}}
+
+dimensions:
+  course_run: {table: registrations, description: module and presentation, examples: [AAA-2013J, FFF-2014B]}
+  module: {table: registrations, expr: code_module, examples: [AAA, BBB, GGG]}
+  presentation: {table: registrations, expr: code_presentation, examples: [2013B, 2013J, 2014B, 2014J]}
+  final_result: {table: registrations, examples: [Pass, Distinction, Fail, Withdrawn]}
+  gender: {table: registrations}
+  region: {table: registrations}
+  highest_education: {table: registrations}
+  imd_band: {table: registrations, description: deprivation band of the student's area (10 % bands)}
+  age_band: {table: registrations}
+  disability: {table: registrations}
+  repeat_attempt: {table: registrations, expr: "num_of_prev_attempts > 0", description: the student took this module before}
+  registered_day0: {table: registrations, expr: "date_registration <= 0 AND (date_unregistration IS NULL OR date_unregistration > 0)",
+                    description: registered on day 0 of the run}
+  late_registration: {table: registrations, expr: "date_registration > 0", description: registered after the run started}
+  activity_type: {table: vle, examples: [oucontent, forumng, quiz, resource]}
+  click_day: {table: student_vle, expr: day, description: day of the course of a click}
+  assessment: {table: assessments, expr: id_assessment}
+  assessment_type: {table: assessments, examples: [TMA, CMA, Exam]}
+  first_of_type: {table: assessments, expr: "seq_in_type = 1", description: the earliest assessment of its type in the run}
+  banked: {table: submissions, expr: is_banked}
+  # the registration in force at the time of a row of another fact: empty for a click after the student unregistered
+  on_roll_then: {fact: enrolments, expr: "'registered'", description: "'registered' when the row's day is inside the registration, else empty"}
+  student: {table: registrations, expr: id_student, description: the person of a registration}
+  # question 20: the runs the student is registered in at the time of the row (on the real calendar)
+  runs_at_once: {fact: runs, agg: count, per: student, description: "the student's runs in force at the time of the row"}
+  # behaviour of a registration as a dimension
+  clicks_total: {measure: clicks, description: clicks in the whole run up to as_of}
+  clicks_w4: {measure: clicks@D28, description: clicks in the first four weeks (days 0..27)}
+  clicks_w4_band: {measure: clicks@D28, bins: [0, 1, 100, 500], description: "clicks in the first four weeks, by band: 0, 1-99, 100-499, 500+"}
+  clicks_before: {measure: clicks@before_start, description: clicks before day 0}
+  first_tma_handed_in: {measure: submitted@first_tma, description: submissions of the first TMA of the run (0 or 1)}
+
+measures:
+  students: {fact: students, agg: count, description: registrations of a run}
+  median_registration_day: {fact: students, agg: median, expr: date_registration}
+  # states of a registration (SEMANTICS section 10)
+  registered: {fact: enrolments, agg: count, description: registered at the end of the row's last day}
+  registered_start: {fact: enrolments, agg: count, read: opening, description: "registered at the end of the day before the row's first day (the opening)"}
+  registered_any: {fact: enrolments, agg: count, read: touching, description: registered on any day of the row}
+  registered_avg: {fact: enrolments, agg: count, read: average, description: registrations in force averaged over the row's days}
+  student_days: {fact: enrolments, agg: count, read: each_day, description: days registered inside the row}
+  registrations: {fact: enrolments, agg: count, read: started, description: registrations by the day they were made}
+  taken: {fact: runs, agg: count, read: touching, description: "registrations in force on any day of the row, on the real calendar"}
+  taken_pass_rate: {expr: "taken@passed / nullif(taken, 0)"}
+  # an end is dated on the unregistration day. A registration still open at the end of its run ends the day after
+  # its last day (`latest_end`): that is a completion, not a withdrawal, and so is one unregistered only after the run was
+  # over (one registration): `ended_by` tells the ends `latest_end` made from the registrations' own.
+  withdrawals: {fact: enrolments, agg: count, read: ended, ended_by: itself,
+                description: "registrations whose unregistration day, before the run was over, is in the row"}
+  completions: {fact: enrolments, agg: count, read: ended, ended_by: latest_end,
+                description: registrations still registered at the end of their run (they end the day after the run's last day)}
+  withdrawal_hazard: {expr: "withdrawals / nullif(registered_start, 0)", description: withdrew in the row over registered at its opening}
+  clicks: {fact: clicks, agg: sum, expr: sum_click}
+  active: {fact: clicks, agg: count_distinct, expr: reg_id, description: registrations with a click}
+  clicks_per_active: {expr: "clicks / nullif(active, 0)"}
+  activity_share: {expr: "clicks / nullif(clicks@total(activity_type), 0)", description: share of the row's clicks}
+  submitted: {fact: submissions, agg: count}
+  late: {fact: submissions, agg: count, where: "days_late > 0", description: submissions after the due day}
+  late_share: {expr: "late / nullif(submitted, 0)"}
+  avg_days_late: {fact: submissions, agg: avg, expr: days_late, where: "days_late > 0"}
+  avg_score: {fact: submissions, agg: avg, expr: score}
+  weighted_points: {fact: submissions, agg: sum, expr: "score * weight", description: score times the weight of the assessment (copied by prepare.py)}
+  submitted_due: {fact: submissions_due, agg: count, description: submissions by the due day}
+  pass_rate: {expr: "students@share(passed)", description: share of registrations with Pass or Distinction}
+  withdrawal_rate: {expr: "students@share(withdrawn)"}
+  result_share: {expr: "students / nullif(students@total(final_result), 0)"}
+  active_share: {expr: "active / nullif(registered_start, 0)", description: registrations with a click in the row over those registered at its opening}
+  clicks_per_registered: {expr: "clicks / nullif(registered_start, 0)"}
+  tma_points_per_student: {agg: avg, of: weighted_points@tma, per: entity, description: "average over registrations with a TMA of sum(score x weight)"}
+
+modifiers:
+  passed: {filters: {final_result: [Pass, Distinction]}}
+  withdrawn: {filters: {final_result: [Withdrawn]}}
+  distinction: {filters: {final_result: [Distinction]}}
+  overlapping: {filters: {runs_at_once: {between: [2, null]}}}      # on a day with another run of the student
+  failed: {filters: {final_result: [Fail]}}
+  on_day0: {filters: {registered_day0: [true]}}
+  before_start: {filters: {click_day: {between: [null, -1]}}}
+  first_tma: {where: "{assessment_type} = 'TMA' AND {first_of_type}"}
+  no_banked: {filters: {banked: [false]}}
+  banked_only: {filters: {banked: [true]}}
+  tma: {filters: {assessment_type: [TMA]}}
+  late_reg: {filters: {late_registration: [true]}}
+  # buckets of a dimension from a measure: one modifier per bucket
+  w4_none: {where: "{clicks_w4} = 0"}
+  w4_low: {where: "{clicks_w4} BETWEEN 1 AND 99"}
+  w4_mid: {where: "{clicks_w4} BETWEEN 100 AND 499"}
+  w4_high: {where: "{clicks_w4} >= 500"}
+  pre_none: {where: "{clicks_before} = 0"}
+  pre_some: {where: "{clicks_before} > 0"}
+  never_clicked: {where: "{clicks_total} = 0"}
+
+# The questions, each next to the same rows written by hand from the integer course days of the tables of
+# prepare.py (not from the mapped dates). as_of is the last day in the data: day 608 = 2001-09-02 (a late submission).
+# Weeks -4..38 are 1999-12-06 .. 2000-10-01. "Registered on day d": registered on or before d, not unregistered on or
+# before d, and d not after the last day of the run (length_days): reg <= d < least(coalesce(unreg, len + 1), len + 1).
+# The opening of a row is the close of the day before its first day. A withdrawal is dated by the unregistration
+# day when it is not after the run's last day + 1 (one registration was unregistered after its run was over: a completion,
+# ended by `latest_end`), not before the registration day; a registration without one never ends.
+# `python -m maratus reconcile bench/oulad/model.yaml ../data/oulad/oulad.duckdb`
+controls:
+  q01_registered_at_start_of_week:
+    request: {measures: [registered_start], by: [course_run, week], period: [1999-12-06, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      SELECT r.course_run, DATE '2000-01-03' + CAST(7 * w.wk AS INTEGER),
+             count(*) FILTER (WHERE r.date_registration <= 7 * w.wk - 1
+                                AND 7 * w.wk - 1 < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1))
+      FROM registrations r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w
+      GROUP BY 1, 2
+  q01b_registered_during_the_week:
+    request: {measures: [registered_any, student_days, registered_avg, registered], by: [course_run, week], period: [1999-12-06, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      WITH r AS (SELECT course_run, date_registration AS f, least(coalesce(date_unregistration, length_days + 1), length_days + 1) AS t
+                 FROM registrations WHERE date_registration IS NOT NULL),
+      s AS (SELECT r.course_run, w.wk,
+                   count(*) FILTER (WHERE greatest(r.f, 7 * w.wk) < least(r.t, 7 * w.wk + 7)) AS any_day,
+                   coalesce(sum(greatest(0, least(r.t, 7 * w.wk + 7) - greatest(r.f, 7 * w.wk))), 0) AS days,
+                   count(*) FILTER (WHERE r.f <= 7 * w.wk + 6 AND 7 * w.wk + 6 < r.t) AS at_end
+            FROM r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w GROUP BY 1, 2)
+      SELECT course_run, DATE '2000-01-03' + CAST(7 * wk AS INTEGER), any_day, days, days / 7, at_end FROM s
+  q02_withdrawal_hazard_by_week:
+    request: {measures: [withdrawals, registered_start, withdrawal_hazard], by: [course_run, week], period: [1999-12-06, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      WITH s AS (
+        SELECT r.course_run, w.wk,
+               count(*) FILTER (WHERE r.date_registration IS NOT NULL AND r.date_unregistration <= r.length_days + 1
+                                  AND floor(greatest(r.date_registration, least(r.date_unregistration, r.length_days + 1)) / 7) = w.wk) AS wd,
+               count(*) FILTER (WHERE r.date_registration <= 7 * w.wk - 1
+                                  AND 7 * w.wk - 1 < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) AS reg
+        FROM registrations r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w GROUP BY 1, 2)
+      SELECT course_run, DATE '2000-01-03' + CAST(7 * wk AS INTEGER), wd, reg, wd / nullif(reg, 0) FROM s
+  q03_cumulative_withdrawal_of_day0_students:
+    request:
+      formulas: {day0: "students@on_day0@total(week)", left_so_far: "withdrawals@on_day0@to_date", cum_withdrawn: "left_so_far / nullif(day0, 0)"}
+      measures: [day0, left_so_far, cum_withdrawn]
+      by: [module, week]
+      period: [2000-01-03, 2000-10-01]
+      as_of: 2001-09-02
+    sql: |
+      WITH d0 AS (SELECT * FROM registrations WHERE date_registration <= 0 AND (date_unregistration IS NULL OR date_unregistration > 0)),
+      s AS (SELECT d0.code_module, w.wk, count(*) AS n,
+                   count(*) FILTER (WHERE d0.date_unregistration <= d0.length_days + 1 AND least(d0.date_unregistration, d0.length_days + 1) <= 7 * w.wk + 6) AS gone
+            FROM d0 CROSS JOIN (SELECT range AS wk FROM range(0, 39)) w GROUP BY 1, 2)
+      SELECT code_module, DATE '2000-01-03' + CAST(7 * wk AS INTEGER), n, gone, gone / nullif(n, 0) FROM s
+  q04_registrations_per_run:
+    request: {measures: [students, median_registration_day, students@share(late_reg)], by: [course_run], as_of: 2001-09-02}
+    sql: |
+      SELECT course_run, count(*), quantile_cont(date_registration, 0.5), count(*) FILTER (WHERE date_registration > 0) / count(*)
+      FROM registrations GROUP BY 1
+  q04b_registrations_by_week_made:
+    request: {measures: [registrations], by: [week], period: [1999-02-08, 2000-06-25], as_of: 2001-09-02}
+    sql: |
+      WITH s AS (SELECT floor(date_registration / 7) AS wk, count(*) AS n FROM registrations WHERE date_registration IS NOT NULL GROUP BY 1)
+      SELECT DATE '2000-01-03' + CAST(7 * w.wk AS INTEGER), coalesce(s.n, 0)
+      FROM (SELECT range AS wk FROM range(-47, 25)) w LEFT JOIN s USING (wk)
+  q05_final_results_by_run:
+    request: {measures: [students, result_share], by: [course_run, final_result], as_of: 2001-09-02}
+    sql: |
+      SELECT course_run, final_result, count(*), count(*) / sum(count(*)) OVER (PARTITION BY course_run)
+      FROM registrations GROUP BY 1, 2
+  q06a_pass_rate_by_deprivation:
+    request: {measures: [students, pass_rate], by: [imd_band], as_of: 2001-09-02}
+    sql: |
+      SELECT imd_band, count(*), count(*) FILTER (WHERE final_result IN ('Pass', 'Distinction')) / count(*) FROM registrations GROUP BY 1
+  q06b_pass_rate_by_education_and_age:
+    request: {measures: [students, pass_rate], by: [highest_education, age_band], as_of: 2001-09-02}
+    sql: |
+      SELECT highest_education, age_band, count(*), count(*) FILTER (WHERE final_result IN ('Pass', 'Distinction')) / count(*)
+      FROM registrations GROUP BY 1, 2
+  q06c_pass_rate_by_module_and_disability:
+    request: {measures: [students, pass_rate, withdrawal_rate], by: [module, disability, gender], as_of: 2001-09-02}
+    sql: |
+      SELECT code_module, disability, gender, count(*), count(*) FILTER (WHERE final_result IN ('Pass', 'Distinction')) / count(*),
+             count(*) FILTER (WHERE final_result = 'Withdrawn') / count(*)
+      FROM registrations GROUP BY 1, 2, 3
+  q07_repeat_attempts:
+    request: {measures: [students, pass_rate, withdrawal_rate], by: [repeat_attempt], as_of: 2001-09-02}
+    sql: |
+      SELECT num_of_prev_attempts > 0, count(*), count(*) FILTER (WHERE final_result IN ('Pass', 'Distinction')) / count(*),
+             count(*) FILTER (WHERE final_result = 'Withdrawn') / count(*)
+      FROM registrations GROUP BY 1
+  q08_clicks_per_active_student_by_week:
+    request: {measures: [clicks, active, clicks_per_active], by: [course_run, week], period: [1999-12-06, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      WITH c AS (SELECT r.course_run, floor(v.day / 7) AS wk, sum(v.sum_click) AS clicks, count(DISTINCT v.reg_id) AS active
+                 FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1, 2)
+      SELECT r.course_run, DATE '2000-01-03' + CAST(7 * w.wk AS INTEGER), coalesce(c.clicks, 0), coalesce(c.active, 0),
+             c.clicks / nullif(c.active, 0)
+      FROM (SELECT DISTINCT course_run FROM registrations) r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w
+      LEFT JOIN c ON c.course_run = r.course_run AND c.wk = w.wk
+  q09_weekly_active_share_of_registered:
+    request: {measures: [active, registered_start, active_share], by: [course_run, week], period: [1999-12-06, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      WITH c AS (SELECT r.course_run, floor(v.day / 7) AS wk, count(DISTINCT v.reg_id) AS active
+                 FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1, 2),
+      s AS (SELECT r.course_run, w.wk,
+                   count(*) FILTER (WHERE r.date_registration <= 7 * w.wk - 1
+                                      AND 7 * w.wk - 1 < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) AS reg
+            FROM registrations r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w GROUP BY 1, 2)
+      SELECT s.course_run, DATE '2000-01-03' + CAST(7 * s.wk AS INTEGER), coalesce(c.active, 0), s.reg, coalesce(c.active, 0) / nullif(s.reg, 0)
+      FROM s LEFT JOIN c USING (course_run, wk)
+  q10a_first_four_weeks_clicks_vs_pass:
+    request:
+      measures: [students@w4_none, students@w4_none@share(passed), students@w4_low, students@w4_low@share(passed),
+                 students@w4_mid, students@w4_mid@share(passed), students@w4_high, students@w4_high@share(passed)]
+      as_of: 2001-09-02
+    sql: |
+      WITH e AS (SELECT r.reg_id, r.final_result IN ('Pass', 'Distinction') AS p,
+                        coalesce(sum(v.sum_click) FILTER (WHERE v.day BETWEEN 0 AND 27), 0) AS w4
+                 FROM registrations r LEFT JOIN student_vle v USING (reg_id) GROUP BY 1, 2),
+      b AS (SELECT CASE WHEN w4 = 0 THEN 0 WHEN w4 < 100 THEN 1 WHEN w4 < 500 THEN 2 ELSE 3 END AS b, p FROM e)
+      SELECT count(*) FILTER (WHERE b = 0), avg(p::INT) FILTER (WHERE b = 0), count(*) FILTER (WHERE b = 1), avg(p::INT) FILTER (WHERE b = 1),
+             count(*) FILTER (WHERE b = 2), avg(p::INT) FILTER (WHERE b = 2), count(*) FILTER (WHERE b = 3), avg(p::INT) FILTER (WHERE b = 3)
+      FROM b
+  q10c_the_same_by_bins:
+    request: {measures: [students, students@share(passed)], by: [clicks_w4_band], as_of: 2001-09-02}
+    sql: |
+      WITH e AS (SELECT r.reg_id, r.final_result IN ('Pass', 'Distinction') AS p,
+                        coalesce(sum(v.sum_click) FILTER (WHERE v.day BETWEEN 0 AND 27), 0) AS w4
+                 FROM registrations r LEFT JOIN student_vle v USING (reg_id) GROUP BY 1, 2)
+      SELECT CASE WHEN w4 >= 500 THEN 500 WHEN w4 >= 100 THEN 100 WHEN w4 >= 1 THEN 1 ELSE 0 END AS band, count(*), avg(p::INT)
+      FROM e GROUP BY 1
+  q10b_clicks_before_the_start_vs_pass:
+    request: {measures: [students@pre_none, students@pre_none@share(passed), students@pre_some, students@pre_some@share(passed)], as_of: 2001-09-02}
+    sql: |
+      WITH e AS (SELECT r.reg_id, r.final_result IN ('Pass', 'Distinction') AS p,
+                        coalesce(sum(v.sum_click) FILTER (WHERE v.day < 0), 0) AS pre
+                 FROM registrations r LEFT JOIN student_vle v USING (reg_id) GROUP BY 1, 2)
+      SELECT count(*) FILTER (WHERE pre = 0), avg(p::INT) FILTER (WHERE pre = 0), count(*) FILTER (WHERE pre > 0), avg(p::INT) FILTER (WHERE pre > 0)
+      FROM e
+  q11_never_engaged:
+    request: {measures: [students@never_clicked, students@never_clicked@share(withdrawn), withdrawal_rate], as_of: 2001-09-02}
+    sql: |
+      WITH e AS (SELECT r.reg_id, r.final_result, count(v.reg_id) AS n FROM registrations r LEFT JOIN student_vle v USING (reg_id) GROUP BY 1, 2)
+      SELECT count(*) FILTER (WHERE n = 0), avg((final_result = 'Withdrawn')::INT) FILTER (WHERE n = 0), avg((final_result = 'Withdrawn')::INT) FROM e
+  q12_clicks_by_activity_type:
+    request: {measures: [clicks, activity_share], by: [course_run, activity_type], as_of: 2001-09-02}
+    sql: |
+      SELECT r.course_run, s.activity_type, sum(v.sum_click), sum(v.sum_click) / sum(sum(v.sum_click)) OVER (PARTITION BY r.course_run)
+      FROM student_vle v JOIN registrations r USING (reg_id) JOIN vle s USING (id_site) GROUP BY 1, 2
+  q13_submission_rate_of_the_registered:
+    request:
+      formulas: {on_roll: "registered@total(assessment)", submission_rate: "submitted_due / nullif(on_roll, 0)"}
+      measures: [submitted_due, on_roll, submission_rate]
+      by: [course_run, assessment, day]
+      period: [2000-01-03, 2000-10-01]
+      fill: false
+      as_of: 2001-09-02
+    sql: |
+      WITH s AS (SELECT id_assessment, count(*) AS n FROM submissions GROUP BY 1),
+      a AS (SELECT a.*, s.n FROM assessments a JOIN s USING (id_assessment) WHERE a.due_day IS NOT NULL),
+      o AS (SELECT a.id_assessment, count(*) AS reg FROM a JOIN registrations r ON r.course_run = a.course_run
+              AND r.date_registration <= a.due_day
+              AND a.due_day < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1) GROUP BY 1)
+      SELECT a.course_run, a.id_assessment, DATE '2000-01-03' + a.due_day, a.n, coalesce(o.reg, 0), a.n / nullif(o.reg, 0)
+      FROM a LEFT JOIN o USING (id_assessment)
+  q14_lateness_by_type:
+    request: {measures: [submitted@no_banked, late_share@no_banked, avg_days_late@no_banked], by: [assessment_type], as_of: 2001-09-02}
+    sql: |
+      SELECT a.assessment_type, count(*), count(*) FILTER (WHERE s.date_submitted > a.due_day) / count(*),
+             avg(s.date_submitted - a.due_day) FILTER (WHERE s.date_submitted > a.due_day)
+      FROM submissions s JOIN assessments a USING (id_assessment) WHERE NOT s.is_banked GROUP BY 1
+  q15a_scores_by_run_and_type:
+    request: {measures: [submitted, avg_score], by: [course_run, assessment_type], as_of: 2001-09-02}
+    sql: |
+      SELECT a.course_run, a.assessment_type, count(*), avg(s.score) FROM submissions s JOIN assessments a USING (id_assessment) GROUP BY 1, 2
+  q15b_tma_points_per_student_by_result:
+    request: {formulas: {tma_course_score: "tma_points_per_student / 100"}, measures: [tma_course_score], by: [final_result], as_of: 2001-09-02}
+    sql: |
+      WITH p AS (SELECT s.reg_id, sum(s.score * a.weight) AS pts FROM submissions s JOIN assessments a USING (id_assessment)
+                 WHERE a.assessment_type = 'TMA' GROUP BY 1)
+      SELECT r.final_result, avg(p.pts) / 100 FROM p JOIN registrations r USING (reg_id) WHERE p.pts IS NOT NULL GROUP BY 1
+  q16_first_tma_as_early_warning:
+    request: {measures: [students, pass_rate, withdrawal_rate], by: [first_tma_handed_in], as_of: 2001-09-02}
+    sql: |
+      WITH t AS (SELECT course_run, id_assessment, row_number() OVER (PARTITION BY course_run ORDER BY due_day, id_assessment) AS k
+                 FROM assessments WHERE assessment_type = 'TMA'),
+      f AS (SELECT s.reg_id, count(*) AS n FROM submissions s JOIN t USING (id_assessment) WHERE t.k = 1 AND s.date_submitted <= 608 GROUP BY 1)
+      SELECT coalesce(f.n, 0), count(*), count(*) FILTER (WHERE r.final_result IN ('Pass', 'Distinction')) / count(*),
+             count(*) FILTER (WHERE r.final_result = 'Withdrawn') / count(*)
+      FROM registrations r LEFT JOIN f USING (reg_id) GROUP BY 1
+  q17_banked_submissions:
+    request: {measures: [submitted@banked_only, avg_score, avg_score@no_banked], by: [assessment_type], as_of: 2001-09-02}
+    sql: |
+      SELECT a.assessment_type, count(*) FILTER (WHERE s.is_banked), avg(s.score), avg(s.score) FILTER (WHERE NOT s.is_banked)
+      FROM submissions s JOIN assessments a USING (id_assessment) GROUP BY 1
+  q18_clicks_per_registered_student_by_outcome:
+    request: {measures: [clicks, registered_start, clicks_per_registered], by: [final_result, week], period: [2000-01-03, 2000-10-01], as_of: 2001-09-02}
+    sql: |
+      WITH c AS (SELECT r.final_result, floor(v.day / 7) AS wk, sum(v.sum_click) AS clicks
+                 FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1, 2),
+      s AS (SELECT r.final_result, w.wk,
+                   count(*) FILTER (WHERE r.date_registration <= 7 * w.wk - 1
+                                      AND 7 * w.wk - 1 < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) AS reg
+            FROM registrations r CROSS JOIN (SELECT range AS wk FROM range(0, 39)) w GROUP BY 1, 2)
+      SELECT s.final_result, DATE '2000-01-03' + CAST(7 * s.wk AS INTEGER), coalesce(c.clicks, 0), s.reg, coalesce(c.clicks, 0) / nullif(s.reg, 0)
+      FROM s LEFT JOIN c USING (final_result, wk)
+  q19_still_registered_by_day_and_module:
+    request:
+      formulas: {vs_day0: "registered / first(registered)"}
+      measures: [registered, vs_day0]
+      by: [module, day]
+      period: [2000-01-03, 2000-09-28]
+      as_of: 2001-09-02
+    sql: |
+      WITH s AS (SELECT r.code_module, d.d,
+                        count(*) FILTER (WHERE r.date_registration <= d.d
+                                           AND d.d < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) AS n
+                 FROM registrations r CROSS JOIN (SELECT range AS d FROM range(0, 270)) d GROUP BY 1, 2)
+      SELECT code_module, DATE '2000-01-03' + CAST(d AS INTEGER), n, n / first_value(n) OVER (PARTITION BY code_module ORDER BY d) FROM s
+  # new with facts of intervals: the registration in force at the time of a click (a dimension of a state)
+  q21_clicks_while_registered:
+    request: {measures: [clicks, active], by: [on_roll_then], as_of: 2001-09-02}
+    sql: |
+      SELECT CASE WHEN r.date_registration <= v.day
+                   AND v.day < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1) THEN 'registered' END,
+             sum(v.sum_click), count(DISTINCT v.reg_id)
+      FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1
+  # a running course: as_of is day 100 (a Wednesday). The week of as_of reads the close of day 97 and of day 100; the
+  # weeks after it are empty, not 0; withdrawals, the ends of the same rows, are read on the same days (16 Dec 2026):
+  # those of days 98-100 in the week of as_of, none after it (empty), so the flows add up as of a past day.
+  q22_states_after_as_of:
+    request: {measures: [registered, registered_start, withdrawals], by: [week], period: [2000-03-27, 2000-05-07], as_of: 2000-04-12}
+    sql: |
+      SELECT DATE '2000-01-03' + CAST(7 * w.wk AS INTEGER),
+             CASE WHEN 7 * w.wk <= 100 THEN count(*) FILTER (WHERE r.date_registration <= least(7 * w.wk + 6, 100)
+                  AND least(7 * w.wk + 6, 100) < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) END,
+             CASE WHEN 7 * w.wk <= 100 THEN count(*) FILTER (WHERE r.date_registration <= 7 * w.wk - 1
+                  AND 7 * w.wk - 1 < least(coalesce(r.date_unregistration, r.length_days + 1), r.length_days + 1)) END,
+             CASE WHEN 7 * w.wk <= 100 THEN count(*) FILTER (WHERE r.date_registration IS NOT NULL AND r.date_unregistration <= r.length_days + 1
+                  AND floor(greatest(r.date_registration, least(r.date_unregistration, r.length_days + 1)) / 7) = w.wk
+                  AND greatest(r.date_registration, least(r.date_unregistration, r.length_days + 1)) <= 100) END
+      FROM registrations r CROSS JOIN (SELECT range AS wk FROM range(12, 18)) w GROUP BY 1, w.wk
+  # no calendar key: a state is read on one day (the opening: the close of day -1; the close: day 88), with a note naming it
+  q23_states_of_a_period_by_module:
+    request: {measures: [registered_start, registered, withdrawals], by: [module], period: [2000-01-03, 2000-03-31], as_of: 2001-09-02}
+    sql: |
+      SELECT code_module,
+             count(*) FILTER (WHERE date_registration <= -1 AND -1 < least(coalesce(date_unregistration, length_days + 1), length_days + 1)),
+             count(*) FILTER (WHERE date_registration <= 88 AND 88 < least(coalesce(date_unregistration, length_days + 1), length_days + 1)),
+             count(*) FILTER (WHERE date_registration IS NOT NULL AND date_unregistration <= length_days + 1
+                                AND greatest(date_registration, least(date_unregistration, length_days + 1)) BETWEEN 0 AND 88)
+      FROM registrations GROUP BY 1
+  # the flows add up to the states: opening + registrations - withdrawals - completions = close, in every week
+  q24_opening_plus_flows_is_the_close:
+    request:
+      formulas: {gap: "registered_start + registrations - withdrawals - completions - registered"}
+      measures: [registered_start, registrations, withdrawals, completions, registered, gap]
+      by: [week]
+      period: [1999-12-06, 2000-10-01]
+      as_of: 2001-09-02
+    sql: |
+      WITH r AS (SELECT date_registration AS f, date_unregistration <= length_days + 1 AS u,
+                        least(coalesce(date_unregistration, length_days + 1), length_days + 1) AS t
+                 FROM registrations WHERE date_registration IS NOT NULL),
+      s AS (SELECT w.wk,
+                   count(*) FILTER (WHERE r.f <= 7 * w.wk - 1 AND 7 * w.wk - 1 < r.t) AS o,
+                   count(*) FILTER (WHERE floor(r.f / 7) = w.wk) AS st,
+                   count(*) FILTER (WHERE r.u AND floor(greatest(r.f, r.t) / 7) = w.wk) AS wd,
+                   count(*) FILTER (WHERE NOT coalesce(r.u, false) AND floor(greatest(r.f, r.t) / 7) = w.wk) AS co,
+                   count(*) FILTER (WHERE r.f <= 7 * w.wk + 6 AND 7 * w.wk + 6 < r.t) AS cl
+            FROM r CROSS JOIN (SELECT range AS wk FROM range(-4, 39)) w GROUP BY 1)
+      SELECT DATE '2000-01-03' + CAST(7 * wk AS INTEGER), o, st, wd, co, cl, o + st - wd - co - cl FROM s
+  # the same weeks of the course on the axis: no period, no calendar; weeks -4 .. 38 as found in the clicks
+  # (q26-q28 `fill: false`: the weeks found, as the SQL by hand; filled, a week between them without rows is a row too)
+  q26_clicks_per_active_student_by_course_week:
+    request: {measures: [clicks, active, clicks_per_active], by: [course_run, course_week], as_of: 2001-09-02, fill: false}
+    sql: |
+      SELECT r.course_run, CAST(floor(v.day / 7) AS INTEGER), sum(v.sum_click), count(DISTINCT v.reg_id),
+             sum(v.sum_click) / count(DISTINCT v.reg_id)
+      FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1, 2
+  # registrations and withdrawals (flows of the fact of intervals) by course week: a registration on its day, a withdrawal
+  # on its unregistration day, not before the registration; weeks before the start are negative (the 45 registrations
+  # without a registration day are counted, with no place on the axis: the empty row)
+  q27_registrations_and_withdrawals_by_course_week:
+    request: {measures: [registrations, withdrawals], by: [module, course_week], as_of: 2001-09-02, fill: false}
+    sql: |
+      WITH e AS (SELECT code_module, CAST(floor(date_registration / 7) AS INTEGER) AS wk, 1 AS reg, 0 AS wd FROM registrations
+                 UNION ALL
+                 SELECT code_module, CAST(floor(greatest(date_registration, least(date_unregistration, length_days + 1)) / 7) AS INTEGER), 0, 1
+                 FROM registrations WHERE date_registration IS NOT NULL AND date_unregistration <= length_days + 1)
+      SELECT code_module, wk, sum(reg), sum(wd) FROM e GROUP BY 1, 2
+  # clicks by week since the student registered, by final result: negative weeks are clicks before registering
+  # (a registration without a registration day has no place on that axis: the empty row)
+  q28_clicks_by_week_since_registration:
+    request: {measures: [clicks, active], by: [final_result, registration_week], as_of: 2001-09-02, fill: false}
+    sql: |
+      SELECT r.final_result, CAST(floor((v.day - r.date_registration) / 7) AS INTEGER), sum(v.sum_click), count(DISTINCT v.reg_id)
+      FROM student_vle v JOIN registrations r USING (reg_id) GROUP BY 1, 2
+  # question 20: registrations with a day on which the student is registered in another run too, and their pass rate
+  # next to everybody's; by hand, each registration's days [registered, unregistered or a day past its run) against the
+  # others' of the same student
+  q20_runs_at_once:
+    request: {measures: [taken, taken_pass_rate, taken@overlapping, taken_pass_rate@overlapping], by: [module], as_of: 2015-12-31}
+    sql: |
+      WITH r AS (SELECT reg_id, id_student, code_module, final_result IN ('Pass', 'Distinction') AS ok, d + date_registration AS f,
+                        d + least(coalesce(date_unregistration, length_days + 1), length_days + 1) AS t
+                 FROM (SELECT *, CAST(substr(code_presentation, 1, 4) || CASE code_presentation[5] WHEN 'J' THEN '-10-01' ELSE '-02-01' END AS DATE) AS d
+                       FROM registrations)),
+           h AS (SELECT * FROM r WHERE t > f),
+           b AS (SELECT DISTINCT a.reg_id FROM h a JOIN h o ON o.id_student = a.id_student AND o.reg_id <> a.reg_id AND o.f < a.t AND a.f < o.t)
+      SELECT code_module, count(*), count(*) FILTER (WHERE ok) / count(*), count(b.reg_id), count(b.reg_id) FILTER (WHERE ok) / nullif(count(b.reg_id), 0)
+      FROM h LEFT JOIN b USING (reg_id) GROUP BY 1

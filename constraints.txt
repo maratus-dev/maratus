@@ -1,0 +1,29 @@
+# The versions the test suite last passed on (four databases, 7 Dec 2026): CI installs with them
+# (pip install -c constraints.txt -e ".[dev,bench]"), so that a new release cannot change a statement unseen.
+# sqlglot above all: its SQL changes between versions. Raise a version here together with a green suite.
+clickhouse-connect==1.14.0
+duckdb==2.0.1
+hypothesis==6.170.27
+jsonschema==4.26.0
+mcp==2.3.0
+mypy==2.4.1
+numpy==2.5.5; python_version >= "3.12"
+numpy==2.4.6; python_version < "3.12"        # the last with a wheel for Python 3.11, as scipy 1.17.1
+oracledb==26.2.0
+pandas==3.1.2
+polars==2.2.0
+psycopg==3.3.9
+psycopg-binary==3.3.9
+pyarrow==26.0.1
+pymssql==2.4.7
+pytest==9.2.0
+pytest-timeout==2.4.0
+pytest-xdist==3.8.0
+PyYAML==6.0.4
+ruff==0.17.6
+scipy==1.18.1; python_version >= "3.12"
+scipy==1.17.1; python_version < "3.12"
+sqlglot==30.37.0
+trino==0.340.0
+types-PyYAML==6.0.12.20261206
+xlsxwriter==3.3.5

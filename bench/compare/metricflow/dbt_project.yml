@@ -1,0 +1,13 @@
+name: shop_cohorts
+version: "1.0.0"
+profile: shop_cohorts
+model-paths: ["models"]
+target-path: target
+clean-targets: ["target"]
+vars:
+  as_of: "2026-03-20"
+models:
+  shop_cohorts:
+    +materialized: table
+flags:
+  send_anonymous_usage_stats: false

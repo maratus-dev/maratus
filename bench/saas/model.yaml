@@ -1,0 +1,269 @@
+# B2B SaaS: organisations, their users, plans, subscriptions, invoices and usage events (SQLShed, synthetic).
+# The tables are the published ones; check.py makes one view per file and nothing else.
+name: saas
+
+tables:
+  plans: {key: plan_id}
+  organizations: {key: organization_id}
+  users: {key: user_id}
+  subscriptions: {key: subscription_id, joins: {plans: plan_id}}
+  # one row per organisation that was ever paying at a month end (plan 1 is Free), with the first such month end
+  paying_customers:
+    groups:
+      of: subscription_rows
+      per: organization_id
+      where: "plan_id <> 1 AND (ended_on IS NULL OR ended_on > last_day(started_on))"
+      columns:
+        first_paid_month_end: {agg: min, expr: "last_day(started_on)"}
+  # one charge is one subscription and billing period, however many invoice rows it has
+  charge_list:
+    groups:
+      of: invoice_rows
+      per: [subscription_id, period_start]
+      where: "amount > 0"
+      columns:
+        paid_rows: {agg: count, where: "status = 'paid'"}
+        refunded_rows: {agg: count, where: "status = 'refunded'"}
+        open_rows: {agg: count, where: "status = 'open'"}
+        failed_rows: {agg: count, where: "status = 'failed'"}
+        amount: {agg: max}
+        first_paid_on: {agg: min, expr: paid_on, where: "status = 'paid'"}
+    joins: {subscriptions: subscription_id}
+  # users and organisations as one list: a member of either kind
+  members_of_all:
+    union:
+      column: member_kind
+      columns: [member, joined]
+      parts:
+        user: {table: users, columns: {member: "concat('u', user_id)", joined: joined_on}}
+        organization: {table: organizations, columns: {member: "concat('o', organization_id)", joined: signed_up_on}}
+    key: member
+  # what each member did: a user's own events, an organisation's everything
+  member_activity:
+    union:
+      column: member_kind
+      columns: [member, occurred_at]
+      parts:
+        user: {table: usage_events, columns: {member: "concat('u', user_id)"}, where: "user_id IS NOT NULL"}
+        organization: {table: usage_events, columns: {member: "concat('o', organization_id)"}}
+  # what an organisation did, beside the days its usage is looked back from: the end of a subscription, and for one that still runs the day after the data ends
+  usage_log:
+    union:
+      column: kind
+      columns: [organization_id, on_day, started_on, plan_id, seats]
+      parts:
+        event: {table: usage_events, columns: {on_day: "CAST(occurred_at AS DATE)", started_on: null, plan_id: null, seats: null}}
+        cancelled: {table: subscriptions, where: ended_on IS NOT NULL, columns: {on_day: ended_on}}
+        live: {table: subscriptions, where: ended_on IS NULL, columns: {on_day: "DATE '2026-01-01'"}}
+    joins: {plans: plan_id}
+
+entity: {table: organizations, key: organization_id, anchor: signed_up_on}
+entities:
+  customers: {table: paying_customers, key: organization_id, anchor: first_paid_month_end}
+  members: {table: members_of_all, key: member, anchor: joined}
+
+facts:
+  # one row per organisation, dated by signup: the size of a cohort
+  signups: {table: organizations, date: signed_up_on, entity: organization_id}
+  # users on the day they joined
+  joins: {table: users, date: joined_on, entity: organization_id}
+  # a member from the day of joining to the day of deactivation, that day included
+  members: {table: users, from: joined_on, last_day: deactivated_on, entity: organization_id}
+  # ended_on is the first day without service
+  subscriptions: {table: subscriptions, from: started_on, to: ended_on, entity: organization_id, entities: {customers: organization_id}, joins: {plans: plan_id}}
+  # the same rows by the day they start: what paying_customers is made of
+  subscription_rows: {table: subscriptions, date: started_on, entity: organization_id}
+  member_joins: {table: members_of_all, date: joined, entities: {members: member}}
+  member_activity: {date: occurred_at, entities: {members: member}}
+  # a subscription on its last day (a live one on the last day of the data) with the events of its organisation in the 30 days before, and in the 30 before those
+  usage_log:
+    date: on_day
+    entity: organization_id
+    pairs:
+      last_30_days: {agg: count, where: "organization_id = this.organization_id AND kind = 'event' AND kind <> this.kind AND on_day >= this.on_day - to_days(30) AND on_day < this.on_day"}
+      days_60_to_31: {agg: count, where: "organization_id = this.organization_id AND kind = 'event' AND kind <> this.kind AND on_day >= this.on_day - to_days(60) AND on_day < this.on_day - to_days(30)"}
+  # one row per attempt, dated by the billing period it charges
+  invoice_rows: {table: invoices, date: period_start}
+  charges: {table: charge_list, date: period_start, joins: {subscriptions: subscription_id}}
+  events: {table: usage_events, date: occurred_at, time: occurred_at, entity: organization_id, joins: {users: user_id}}
+  # organisations as the denominator of an organisation cohort
+  org_base: {table: organizations, date: signed_up_on, entity: organization_id, unlinked: whole}
+  # users as the denominator of a user cohort
+  user_base: {table: users, date: joined_on, entity: organization_id, unlinked: whole}
+
+dimensions:
+  tier: {table: plans, expr: tier}
+  member_kind: {table: members_of_all, expr: member_kind}
+  days_subscribed: {table: usage_log, expr: "date_diff('day', started_on, on_day)"}
+  sub_fate: {table: usage_log, expr: kind, description: "a subscription that was cancelled, or is live when the data ends"}
+  billing_interval: {table: plans, expr: billing_interval}
+  monthly_price: {table: plans, expr: monthly_price}
+  seat_price: {table: plans, expr: seat_price}
+  org: {table: organizations, expr: organization_id}
+  channel: {table: organizations, expr: "coalesce(acquisition_channel, 'unknown')"}
+  signup_month_of_org: {table: organizations, expr: "CAST(date_trunc('month', signed_up_on) AS DATE)", type: date}
+  join_month: {table: users, expr: "CAST(date_trunc('month', joined_on) AS DATE)", type: date}
+  event_type: {table: usage_events, expr: event_type}
+  event_month: {table: usage_events, expr: "CAST(date_trunc('month', occurred_at) AS DATE)", type: date}
+  # calendar months from the month of joining to the month of the event
+  org_month_n: {expr: "date_diff('month', {signup_month_of_org}, {event_month})"}
+  user_month_n: {expr: "date_diff('month', {join_month}, {event_month})"}
+
+  sub_org: {table: subscriptions, expr: organization_id}
+  sub_id: {table: subscriptions, expr: subscription_id}
+  sub_ended_on: {table: subscriptions, expr: ended_on, type: date}
+  sub_state: {expr: "CASE WHEN {sub_ended_on} IS NULL OR {sub_ended_on} > {as_of} THEN 'live' ELSE 'ended' END"}
+  cancel_reason: {table: subscriptions, expr: cancel_reason}
+
+  # the plan of the organisation's live paying subscription on as_of
+  tier_now:
+    fact: subscriptions
+    table: plans
+    expr: tier
+    take: last
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND (ended_on IS NULL OR ended_on > {as_of})"
+  # ... and a year before as_of
+  tier_year_ago:
+    fact: subscriptions
+    table: plans
+    expr: tier
+    take: last
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND started_on <= {as_of} - INTERVAL 1 YEAR AND (ended_on IS NULL OR ended_on > {as_of} - INTERVAL 1 YEAR)"
+  # the start of the live paying subscription: a cancelled one with an earlier end has "since returned"
+  live_paid_start:
+    fact: subscriptions
+    expr: started_on
+    type: date
+    take: last
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND (ended_on IS NULL OR ended_on > {as_of})"
+
+  # the first month end an organisation was paying at (a subscription living only inside a month is not seen)
+  first_paid_end:
+    fact: subscriptions
+    expr: "last_day(started_on)"
+    type: date
+    take: first
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND (ended_on IS NULL OR ended_on > last_day(started_on))"
+
+  charge_outcome:
+    table: charge_list
+    expr: "CASE WHEN paid_rows > 0 THEN 'paid' WHEN refunded_rows > 0 THEN 'refunded' WHEN open_rows > 0 THEN 'open' ELSE 'failed' END"
+  charge_paid_times: {table: charge_list, expr: paid_rows}
+  charge_failed_times: {table: charge_list, expr: failed_rows}
+  # the latest charge of a subscription that was never paid nor refunded
+  last_unpaid_charge: {measure: last_unpaid_period, per: sub_id}
+
+  events_recent_30d: {measure: recent_events_30d}
+  humans_recent_30d: {measure: recent_human_events_30d}
+  users_in_14_days: {measure: event_users@D14}
+  reports_in_14_days: {measure: reports@D14}
+  activated: {expr: "CASE WHEN {users_in_14_days} >= 2 AND {reports_in_14_days} >= 1 THEN 'activated' ELSE 'not activated' END"}
+  ever_paid_subs: {measure: paid_starts}
+
+measures:
+  mrr: {fact: subscriptions, agg: sum, expr: "{monthly_price} + {seat_price} * seats", where: "({monthly_price} + {seat_price} * seats) > 0", unit: USD}
+  arr: {expr: "12 * mrr"}
+  # the MRR of the organisations whose first paying month end is the day read
+  first_mrr: {fact: subscriptions, agg: sum, expr: "CASE WHEN {first_paid_end} = {day} THEN {monthly_price} + {seat_price} * seats ELSE 0 END", where: "({monthly_price} + {seat_price} * seats) > 0", unit: USD}
+  # movements of one organisation between the month end before and this one
+  mrr_before: {expr: "mrr@shift(-1, month)"}
+  gain_from_zero: {expr: "CASE WHEN coalesce(mrr_before, 0) = 0 THEN coalesce(mrr, 0) ELSE 0 END"}
+  gain_up: {expr: "CASE WHEN mrr_before > 0 AND mrr > mrr_before THEN mrr - mrr_before ELSE 0 END"}
+  loss_down: {expr: "CASE WHEN mrr > 0 AND mrr < mrr_before THEN mrr_before - mrr ELSE 0 END"}
+  loss_to_zero: {expr: "CASE WHEN coalesce(mrr, 0) = 0 THEN coalesce(mrr_before, 0) ELSE 0 END"}
+  returned_mrr: {agg: sum, of: gain_from_zero, per: entity}
+  reactivation_mrr: {expr: "returned_mrr - first_mrr"}
+  expansion_mrr: {agg: sum, of: gain_up, per: entity}
+  contraction_mrr: {agg: sum, of: loss_down, per: entity}
+  churned_mrr: {agg: sum, of: loss_to_zero, per: entity}
+  paying_at_start: {expr: "paying_orgs@shift(-1, month)"}
+  is_lost: {expr: "CASE WHEN coalesce(paying_orgs, 0) = 0 AND paying_orgs@shift(-1, month) > 0 THEN 1 ELSE 0 END"}
+  is_gained: {expr: "CASE WHEN paying_orgs > 0 AND coalesce(paying_orgs@shift(-1, month), 0) = 0 THEN 1 ELSE 0 END"}
+  churned_orgs: {agg: sum, of: is_lost, per: entity}
+  gained_orgs: {agg: sum, of: is_gained, per: entity}
+  logo_churn_rate: {expr: "churned_orgs / nullif(paying_at_start, 0)"}
+  paying_orgs: {fact: subscriptions, agg: count_distinct, expr: organization_id, where: "({monthly_price} + {seat_price} * seats) > 0"}
+  arpa: {expr: "mrr / nullif(paying_orgs, 0)"}
+  seats: {fact: subscriptions, agg: sum, expr: seats, unit: seats, where: "({monthly_price} + {seat_price} * seats) > 0"}
+  paid_starts: {fact: subscriptions, agg: count, read: started, where: "({monthly_price} + {seat_price} * seats) > 0"}
+  cancellations:
+    fact: subscriptions
+    agg: count
+    read: ended
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND started_on <= ended_on"
+  cancelled_mrr:
+    fact: subscriptions
+    agg: sum
+    expr: "{monthly_price} + {seat_price} * seats"
+    read: ended
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND started_on <= ended_on"
+  cancellations_returned:
+    fact: subscriptions
+    agg: count
+    read: ended
+    where: "({monthly_price} + {seat_price} * seats) > 0 AND started_on <= ended_on AND {live_paid_start} > ended_on"
+
+  # paid subscriptions on their last day, and what their organisations did up to it
+  last_days: {fact: usage_log, agg: count, where: "({monthly_price} + {seat_price} * seats) > 0", description: paid subscriptions}
+  usage_before: {fact: usage_log, agg: avg, expr: days_60_to_31, where: "({monthly_price} + {seat_price} * seats) > 0", description: events of the organisation in days 60 to 31 before the last day}
+  usage_last: {fact: usage_log, agg: avg, expr: last_30_days, where: "({monthly_price} + {seat_price} * seats) > 0", description: events of the organisation in the last 30 days}
+  used_before: {fact: usage_log, agg: count, where: "({monthly_price} + {seat_price} * seats) > 0 AND days_60_to_31 > 0"}
+  halved: {fact: usage_log, agg: count, where: "({monthly_price} + {seat_price} * seats) > 0 AND days_60_to_31 > 0 AND last_30_days <= days_60_to_31 / 2.0"}
+  went_silent: {fact: usage_log, agg: count, where: "({monthly_price} + {seat_price} * seats) > 0 AND last_30_days = 0"}
+  # against the same day a year before: what an organisation keeps of the MRR it had then
+  mrr_kept: {expr: "least(coalesce(mrr, 0), coalesce(mrr@shift(-1, year), 0))"}
+  kept_mrr: {agg: sum, of: mrr_kept, per: entity}
+  net_retention: {expr: "mrr / nullif(mrr@shift(-1, year), 0)"}
+  gross_retention: {expr: "kept_mrr / nullif(mrr@shift(-1, year), 0)"}
+  new_members: {fact: member_joins, agg: count}
+  active_of_members: {fact: member_activity, agg: count_distinct, expr: member}
+  new_orgs: {fact: signups, agg: count}
+  new_users: {fact: joins, agg: count}
+  active_members: {fact: members, agg: count, unit: seats}
+  # seats over the limit, and seats really taken, of one organisation: summed over organisations they are nested measures
+  seats_over: {expr: "greatest(active_members - seats, 0)"}
+  seats_taken: {expr: "least(active_members, seats)"}
+  is_over_limit: {expr: "CASE WHEN active_members > seats THEN 1 ELSE 0 END"}
+  # reads seats too: a group exists only where a measure of the formula has rows
+  is_without_users: {expr: "CASE WHEN seats > 0 AND coalesce(active_members, 0) = 0 THEN 1 ELSE 0 END"}
+  extra_users: {agg: sum, of: seats_over, per: entity}
+  orgs_over_limit: {agg: sum, of: is_over_limit, per: entity}
+  taken_seats: {agg: sum, of: seats_taken, per: entity}
+  orgs_without_users: {agg: sum, of: is_without_users, per: entity}
+  seat_utilisation: {expr: "taken_seats / nullif(seats, 0)"}
+  users_per_seat: {expr: "active_members / nullif(seats, 0)"}
+  cohort_users: {fact: user_base, agg: count}
+  cohort_orgs: {fact: org_base, agg: count}
+
+  events: {fact: events, agg: count}
+  reports: {fact: events, agg: count, where: "event_type = 'report_run'"}
+  event_users: {fact: events, agg: count_distinct, expr: user_id}
+  event_orgs: {fact: events, agg: count_distinct, expr: organization_id}
+  anonymous_events: {fact: events, agg: count, where: "user_id IS NULL"}
+  recent_events_30d: {fact: events, agg: count, where: "occurred_at >= {as_of} - INTERVAL 29 DAY"}
+  recent_human_events_30d: {fact: events, agg: count, where: "user_id IS NOT NULL AND occurred_at >= {as_of} - INTERVAL 29 DAY"}
+
+  # charges: one per subscription and billing period
+  charges: {fact: charges, agg: count}
+  charge_orgs: {fact: charges, agg: count_distinct, expr: "{sub_org}"}
+  billed: {fact: charges, agg: sum, expr: amount}
+  charges_paid_twice: {fact: charges, agg: count, where: "paid_rows > 1"}
+  excess_paid: {fact: charges, agg: sum, expr: "amount * greatest(paid_rows - 1, 0)"}
+  median_days_to_pay: {fact: charges, agg: median, expr: "date_diff('day', period_start, first_paid_on)"}
+  collection_rate: {expr: "billed@paid_charge / nullif(billed, 0)"}
+  last_unpaid_period: {fact: charges, agg: max, expr: period_start, where: "{charge_outcome} IN ('failed', 'open')"}
+  nonpayment_with_unpaid: {fact: subscriptions, agg: count, read: ended, where: "({monthly_price} + {seat_price} * seats) > 0 AND started_on <= ended_on AND cancel_reason = 'non_payment' AND {last_unpaid_charge} >= ended_on - to_days(60)"}
+
+modifiers:
+  paid_charge: {filters: {charge_outcome: [paid]}}
+  refunded_charge: {filters: {charge_outcome: [refunded]}}
+  open_charge: {filters: {charge_outcome: [open]}}
+  failed_charge: {filters: {charge_outcome: [failed]}}
+  unpaid_charge: {filters: {charge_outcome: [failed, open]}}
+  recovered_charge: {filters: {charge_outcome: [paid, refunded]}}
+  had_failure: {where: "{charge_failed_times} > 0"}
+  silent: {where: "coalesce({events_recent_30d}, 0) = 0"}
+  no_person: {where: "coalesce({humans_recent_30d}, 0) = 0"}
+  ever_paid: {where: "{ever_paid_subs} >= 1"}
+  non_payment: {filters: {cancel_reason: [non_payment]}}
+

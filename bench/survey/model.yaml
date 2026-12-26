@@ -1,0 +1,87 @@
+# The Household Pulse Survey, weeks 52-63: one row per respondent and wave. puf is the published file with its companion
+# of 80 replicate weights beside it (check.py joins the two one to one).
+# -88 (did not report) and -99 (not selected) are declared as missing; in a select-all item -99 is an answer, so only -88 is.
+name: pulse
+
+tables:
+  puf:
+    key: SCRAM
+    missing:
+      RECVDVACC: [-88, -99]
+      CURFOODSUF: [-88, -99]
+      TSPNDFOOD: [-88, -99]
+      INCOME: [-88, -99]
+      ANXIOUS: -88  # -99 there is kept as the number it is: the two codes are asked apart
+      WORRY: [-88, -99]
+      PRICECHNG: [-88, -99]
+      EXPNS_DIF: [-88, -99]
+      FREEFOOD: [-88, -99]
+      TENURE: [-88, -99]
+      RENTCUR: [-88, -99]
+      HADCOVIDRV: [-88, -99]
+      LONGCOVID: [-88, -99]
+      PRICECOPE1: -88
+      PRICECOPE19: -88
+      SPND_SRCRV2: -88
+      SPND_SRCRV3: -88
+      SCHLFDHLP_RV1: -88
+      FDBENEFIT1: -88
+      PRIVHLTH: 3
+      PUBHLTH: 3
+
+entity: {table: puf, key: SCRAM}
+
+facts:
+  answers:
+    table: puf
+    entity: SCRAM
+    survey:
+      - {weight: PWEIGHT, replicates: PWEIGHT1..PWEIGHT80, method: fay, factor: 0.5, waves: WEEK}
+      - {weight: HWEIGHT, replicates: HWEIGHT1..HWEIGHT80, method: fay, factor: 0.5, waves: WEEK}
+
+dimensions:
+  wave: {table: puf, expr: WEEK, description: survey week (wave)}
+  state: {table: puf, expr: EST_ST}
+  region: {table: puf, expr: REGION, values: [1, 2, 3, 4]}
+  region_name: {table: puf, expr: "CASE REGION WHEN 1 THEN 'Northeast' WHEN 2 THEN 'South' WHEN 3 THEN 'Midwest' WHEN 4 THEN 'West' END"}
+  grocery_spend: {table: puf, expr: TSPNDFOOD, description: "USD last 7 days, topcoded at 900; -88/-99 missing"}
+  vaccinated: {table: puf, expr: RECVDVACC}
+  food_sufficiency: {table: puf, expr: CURFOODSUF, description: "1-2 enough, 3-4 not enough; -88/-99 missing"}
+  disability: {table: puf, expr: "CASE WHEN least(SEEING, HEARING, REMEMBERING, MOBILITY, SELFCARE, UNDERSTAND) >= 1 THEN CASE WHEN greatest(SEEING, HEARING, REMEMBERING, MOBILITY, SELFCARE, UNDERSTAND) >= 3 THEN 'yes' ELSE 'no' END ELSE 'missing' END", description: Washington Group short set}
+  disability_unanswered: {table: puf, expr: "CASE WHEN -88 IN (SEEING, HEARING, REMEMBERING, MOBILITY, SELFCARE, UNDERSTAND) THEN 'yes' ELSE 'no' END"}
+  snap: {table: puf, expr: FDBENEFIT1, description: "SNAP in the household: 1 yes, -99 not selected, -88 missing"}
+  tenure: {table: puf, expr: TENURE, description: "3 = renter"}
+  rent_current: {table: puf, expr: RENTCUR}
+  gad2: {table: puf, expr: "CASE WHEN ANXIOUS BETWEEN 1 AND 4 AND WORRY BETWEEN 1 AND 4 THEN CASE WHEN ANXIOUS + WORRY - 2 >= 3 THEN 'positive' ELSE 'negative' END ELSE 'missing' END", description: GAD-2 screen}
+  anxious: {table: puf, expr: ANXIOUS}
+  income: {table: puf, expr: INCOME}
+  price_change: {table: puf, expr: PRICECHNG}
+  cope_lower_price: {table: puf, expr: PRICECOPE1}
+  cope_none: {table: puf, expr: PRICECOPE19}
+  used_credit: {table: puf, expr: SPND_SRCRV2}
+  used_savings: {table: puf, expr: SPND_SRCRV3}
+  expense_difficulty: {table: puf, expr: EXPNS_DIF}
+  free_food: {table: puf, expr: FREEFOOD}
+  private_insurance: {table: puf, expr: PRIVHLTH, description: "1 yes, 2 no, 3 missing"}
+  public_insurance: {table: puf, expr: PUBHLTH, description: "1 yes, 2 no, 3 missing"}
+  children: {table: puf, expr: "CASE WHEN THHLD_NUMKID > 0 THEN 'yes' ELSE 'no' END"}
+  school_meals: {table: puf, expr: SCHLFDHLP_RV1}
+  had_covid: {table: puf, expr: HADCOVIDRV}
+  long_covid: {table: puf, expr: LONGCOVID}
+
+measures:
+  adults: {fact: answers, agg: sum, expr: PWEIGHT, description: adults represented (person weight), kind: flow, unit: adults}
+  households: {fact: answers, agg: sum, expr: HWEIGHT, description: households represented (household weight), unit: households}
+  respondents: {fact: answers, agg: count, description: respondents (unweighted rows)}
+  food_spend: {fact: answers, agg: sum, expr: "HWEIGHT * TSPNDFOOD", where: "TSPNDFOOD BETWEEN 0 AND 900", description: "household grocery spend of the last 7 days, USD"}
+  food_reporters: {fact: answers, agg: sum, expr: HWEIGHT, where: "TSPNDFOOD BETWEEN 0 AND 900", description: households that reported a spend}
+
+  fi_people: {fact: answers, agg: sum, expr: PWEIGHT, where: "{food_sufficiency} IN (3, 4)", description: adults in food-insufficient households}
+  fi_valid: {fact: answers, agg: sum, expr: PWEIGHT, where: "{food_sufficiency} IS NOT NULL", description: adults who said whether they had enough food}
+  fi_share: {expr: "fi_people / fi_valid", description: share of adults in food-insufficient households}
+  fi_change: {expr: "fi_share@wk63 - fi_share@wk52", description: change of the food-insufficiency share from week 52 to week 63}
+  spend_mean: {expr: "food_spend / food_reporters", description: "grocery spend per reporting household, USD"}
+
+modifiers:
+  wk52: {filters: {wave: [52]}}
+  wk63: {filters: {wave: [63]}}

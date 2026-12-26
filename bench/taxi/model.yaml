@@ -1,0 +1,416 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# New York City taxi and for-hire trip records, five months (FHVHV three months).
+# One fact per published trip table; taxi_zone is reached through two roles.
+name: taxi
+
+tables:
+  taxi_zone: {key: LocationID}
+  # the two roles of the one place table: where a trip started and where it ended
+  pickup_zone: {table: taxi_zone, key: LocationID}
+  dropoff_zone: {table: taxi_zone, key: LocationID}
+  # the zone a count is broken down by: departures read it from the pickup, arrivals from the dropoff
+  zone: {table: taxi_zone, key: LocationID}
+
+facts:
+  yellow_trips:
+    table: yellow_trips
+    date: tpep_pickup_datetime
+    joins: {pickup_zone: PULocationID, dropoff_zone: DOLocationID}
+  green_trips:
+    table: green_trips
+    date: lpep_pickup_datetime
+    joins: {pickup_zone: PULocationID, dropoff_zone: DOLocationID}
+  fhvhv_trips:
+    table: fhvhv_trips
+    date: pickup_datetime
+    joins: {pickup_zone: PULocationID, dropoff_zone: DOLocationID, zone: PULocationID}
+
+dimensions:
+  # columns of the trip tables
+  payment_type: {table: yellow_trips, expr: payment_type, description: yellow payment type code}
+  ratecode: {table: yellow_trips, expr: RatecodeID, description: yellow rate code}
+  license: {table: fhvhv_trips, expr: hvfhs_license_num, description: for-hire license number}
+  platform:
+    table: fhvhv_trips
+    expr: "CASE hvfhs_license_num WHEN 'HV0003' THEN 'Uber' WHEN 'HV0005' THEN 'Lyft' ELSE hvfhs_license_num END"
+    description: for-hire platform
+  # the service a row belongs to, across the three facts (Tableau's Measure Names)
+  service:
+    facts:
+      yellow_trips: "'yellow'"
+      green_trips: "'green'"
+      fhvhv_trips: "'fhvhv'"
+    description: taxi service
+  # the place table in its two roles: where the trip started, where it ended
+  pickup_location_id: {table: pickup_zone, expr: LocationID, description: TLC location id of the pickup}
+  pickup_zone_name: {table: pickup_zone, expr: Zone, description: TLC zone name of the pickup}
+  pickup_borough: {table: pickup_zone, expr: Borough, description: TLC borough of the pickup}
+  pickup_is_airport: {table: pickup_zone, expr: "LocationID IN (1, 132, 138)", description: "pickup zone is EWR, JFK or LaGuardia"}
+  pickup_is_nyc:
+    table: pickup_zone
+    expr: "Borough IN ('Manhattan', 'Bronx', 'Brooklyn', 'Queens', 'Staten Island')"
+    description: pickup zone in one of the five New York City boroughs
+  dropoff_location_id: {table: dropoff_zone, expr: LocationID, description: TLC location id of the dropoff}
+  dropoff_zone_name: {table: dropoff_zone, expr: Zone, description: TLC zone name of the dropoff}
+  dropoff_borough: {table: dropoff_zone, expr: Borough, description: TLC borough of the dropoff}
+  dropoff_is_airport: {table: dropoff_zone, expr: "LocationID IN (1, 132, 138)", description: "dropoff zone is EWR, JFK or LaGuardia"}
+  dropoff_is_nyc:
+    table: dropoff_zone
+    expr: "Borough IN ('Manhattan', 'Bronx', 'Brooklyn', 'Queens', 'Staten Island')"
+    description: dropoff zone in one of the five New York City boroughs
+  # the zone of a departure or an arrival (measures say which with `via`)
+  net_zone_location_id: {table: zone, expr: LocationID, description: TLC location id}
+  net_zone_name: {table: zone, expr: Zone, description: TLC zone name}
+  net_zone_is_nyc:
+    table: zone
+    expr: "Borough IN ('Manhattan', 'Bronx', 'Brooklyn', 'Queens', 'Staten Island')"
+    description: zone in one of the five New York City boroughs
+
+measures:
+  # yellow taxi
+  yellow_trips: {fact: yellow_trips, agg: count}
+  yellow_net_charges: {fact: yellow_trips, agg: sum, expr: total_amount}
+  yellow_net_charges_positive:
+    fact: yellow_trips
+    agg: sum
+    expr: total_amount
+    where: "total_amount >= 0"
+  yellow_trips_positive:
+    fact: yellow_trips
+    agg: count
+    where: "total_amount >= 0"
+  yellow_avg_charge: {expr: "yellow_net_charges / nullif(yellow_trips, 0)"}
+  yellow_avg_charge_positive: {expr: "yellow_net_charges_positive / nullif(yellow_trips_positive, 0)"}
+  yellow_tips: {fact: yellow_trips, agg: sum, expr: tip_amount}
+  yellow_fares: {fact: yellow_trips, agg: sum, expr: fare_amount}
+  yellow_tip_rate_pct: {expr: "100.0 * yellow_tips / nullif(yellow_fares, 0)"}
+  yellow_tip_over_total_pct: {expr: "100.0 * yellow_tips / nullif(yellow_net_charges, 0)"}
+  yellow_avg_total_amount: {fact: yellow_trips, agg: avg, expr: total_amount}
+  yellow_avg_tip_amount: {fact: yellow_trips, agg: avg, expr: tip_amount}
+  yellow_payment_share_pct: {expr: "100.0 * yellow_trips / nullif(yellow_trips@total(payment_type)@ignore(payment_type), 0)"}
+  yellow_evening_trips:
+    fact: yellow_trips
+    agg: count
+    where: "extract(hour FROM tpep_pickup_datetime) BETWEEN 17 AND 19"
+  yellow_evening_trips_all_hours: {expr: "yellow_evening_trips@total(hour_of_day)"}
+  yellow_peak_share_pct: {expr: "100.0 * yellow_trips / nullif(yellow_trips@total(hour_of_day), 0)"}
+  yellow_evening_share_pct: {expr: "100.0 * yellow_evening_trips_all_hours / nullif(yellow_trips@total(hour_of_day), 0)"}
+  # yellow trips that are physically plausible: distance 0..100 miles, duration 0..6 hours
+  yellow_valid_trips:
+    fact: yellow_trips
+    agg: count
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_avg_distance:
+    fact: yellow_trips
+    agg: avg
+    expr: trip_distance
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_avg_duration_min:
+    fact: yellow_trips
+    agg: avg
+    expr: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 60.0"
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_total_miles:
+    fact: yellow_trips
+    agg: sum
+    expr: trip_distance
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_total_hours:
+    fact: yellow_trips
+    agg: sum
+    expr: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 3600.0"
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_avg_speed_mph: {expr: "yellow_total_miles / nullif(yellow_total_hours, 0)"}
+  yellow_mean_trip_speed_mph:
+    fact: yellow_trips
+    agg: avg
+    expr: "trip_distance / (date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 3600.0)"
+    where: "trip_distance > 0 AND trip_distance <= 100 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0 AND date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) <= 21600"
+  yellow_avg_passengers_positive:
+    fact: yellow_trips
+    agg: avg
+    expr: passenger_count
+    where: "passenger_count > 0"
+  yellow_positive_passenger_trips:
+    fact: yellow_trips
+    agg: count
+    where: "passenger_count > 0"
+  yellow_missing_or_zero_passengers:
+    fact: yellow_trips
+    agg: count
+    where: "passenger_count IS NULL OR passenger_count = 0"
+  yellow_missing_or_zero_share_pct:
+    expr: "100.0 * yellow_missing_or_zero_passengers / nullif(yellow_trips, 0)"
+  yellow_avg_passengers_zero_filled:
+    fact: yellow_trips
+    agg: avg
+    expr: "coalesce(passenger_count, 0)"
+  yellow_avg_passengers_raw: {fact: yellow_trips, agg: avg, expr: passenger_count}
+  # raw speed measures: every yellow row, or every positive-duration row, without the distance and duration caps
+  yellow_avg_distance_raw: {fact: yellow_trips, agg: avg, expr: trip_distance}
+  yellow_avg_duration_raw_min:
+    fact: yellow_trips
+    agg: avg
+    expr: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 60.0"
+  yellow_total_miles_raw: {fact: yellow_trips, agg: sum, expr: trip_distance}
+  yellow_total_hours_raw:
+    fact: yellow_trips
+    agg: sum
+    expr: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 3600.0"
+  yellow_raw_avg_speed_mph: {expr: "yellow_total_miles_raw / nullif(yellow_total_hours_raw, 0)"}
+  yellow_total_miles_posdur:
+    fact: yellow_trips
+    agg: sum
+    expr: trip_distance
+    where: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0"
+  yellow_total_hours_posdur:
+    fact: yellow_trips
+    agg: sum
+    expr: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 3600.0"
+    where: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0"
+  yellow_avg_speed_posdur_mph: {expr: "yellow_total_miles_posdur / nullif(yellow_total_hours_posdur, 0)"}
+  yellow_mean_speed_posdur_mph:
+    fact: yellow_trips
+    agg: avg
+    expr: "trip_distance / (date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) / 3600.0)"
+    where: "date_diff('second', tpep_pickup_datetime, tpep_dropoff_datetime) > 0"
+  yellow_jfk_pickups:
+    fact: yellow_trips
+    agg: count
+    where: "{pickup_location_id} = 132"
+  yellow_jfk_flat_rate:
+    fact: yellow_trips
+    agg: count
+    where: "{pickup_location_id} = 132 AND RatecodeID = 2"
+  yellow_flat_rate_trips:
+    fact: yellow_trips
+    agg: count
+    where: "RatecodeID = 2"
+  yellow_jfk_flat_share_pct:
+    expr: "100.0 * yellow_jfk_flat_rate / nullif(yellow_jfk_pickups, 0)"
+  yellow_flat_over_jfk_pct:
+    expr: "100.0 * yellow_flat_rate_trips / nullif(yellow_jfk_pickups, 0)"
+
+  # green taxi
+  green_trips: {fact: green_trips, agg: count}
+  green_airport_pickups:
+    fact: green_trips
+    agg: count
+    where: "{pickup_is_airport}"
+  green_airport_dropoffs:
+    fact: green_trips
+    agg: count
+    where: "{dropoff_is_airport}"
+  green_airport_touching_trips:
+    fact: green_trips
+    agg: count
+    where: "{pickup_is_airport} OR {dropoff_is_airport}"
+  green_airport_both_ends:
+    fact: green_trips
+    agg: count
+    where: "{pickup_is_airport} AND {dropoff_is_airport}"
+
+  # high-volume for-hire vehicles (Uber, Lyft)
+  fhvhv_trips: {fact: fhvhv_trips, agg: count}
+  fhvhv_origin_trips: {fact: fhvhv_trips, agg: count}
+  fhvhv_destination_trips: {fact: fhvhv_trips, agg: count, via: {zone: dropoff_zone}}
+  fhvhv_net_trips: {expr: "fhvhv_destination_trips - fhvhv_origin_trips"}
+  fhvhv_shared_requests:
+    fact: fhvhv_trips
+    agg: count
+    where: "shared_request_flag = 'Y'"
+  fhvhv_shared_matched:
+    fact: fhvhv_trips
+    agg: count
+    where: "shared_request_flag = 'Y' AND shared_match_flag = 'Y'"
+  fhvhv_shared_match_rate_pct:
+    expr: "100.0 * fhvhv_shared_matched / nullif(fhvhv_shared_requests, 0)"
+  fhvhv_shared_match_flag_trips:
+    fact: fhvhv_trips
+    agg: count
+    where: "shared_match_flag = 'Y'"
+  fhvhv_wav_requests:
+    fact: fhvhv_trips
+    agg: count
+    where: "wav_request_flag = 'Y'"
+  fhvhv_wav_requests_matched:
+    fact: fhvhv_trips
+    agg: count
+    where: "wav_request_flag = 'Y' AND wav_match_flag = 'Y'"
+  fhvhv_wav_request_match_rate_pct:
+    expr: "100.0 * fhvhv_wav_requests_matched / nullif(fhvhv_wav_requests, 0)"
+  fhvhv_wav_match_flag_trips:
+    fact: fhvhv_trips
+    agg: count
+    where: "wav_match_flag = 'Y'"
+  fhvhv_wav_request_share_pct:
+    expr: "100.0 * fhvhv_wav_requests / nullif(fhvhv_trips, 0)"
+  fhvhv_driver_pay: {fact: fhvhv_trips, agg: sum, expr: driver_pay}
+  fhvhv_base_passenger_fares: {fact: fhvhv_trips, agg: sum, expr: base_passenger_fare}
+  fhvhv_gross_rider_charges:
+    fact: fhvhv_trips
+    agg: sum
+    expr: "base_passenger_fare + tolls + bcf + sales_tax + congestion_surcharge + airport_fee + tips + cbd_congestion_fee"
+  fhvhv_driver_share_of_gross_pct:
+    expr: "100.0 * fhvhv_driver_pay / nullif(fhvhv_gross_rider_charges, 0)"
+  fhvhv_driver_share_of_base_fare_pct:
+    expr: "100.0 * fhvhv_driver_pay / nullif(fhvhv_base_passenger_fares, 0)"
+  fhvhv_avg_base_fare: {fact: fhvhv_trips, agg: avg, expr: base_passenger_fare}
+  fhvhv_avg_tip: {fact: fhvhv_trips, agg: avg, expr: tips}
+  fhvhv_avg_driver_pay: {fact: fhvhv_trips, agg: avg, expr: driver_pay}
+  fhvhv_avg_tip_when_tipped:
+    fact: fhvhv_trips
+    agg: avg
+    expr: tips
+    where: "tips > 0"
+  fhvhv_valid_trips:
+    fact: fhvhv_trips
+    agg: count
+    where: "trip_miles > 0 AND trip_miles <= 100 AND trip_time > 0 AND trip_time <= 21600"
+  fhvhv_total_miles:
+    fact: fhvhv_trips
+    agg: sum
+    expr: trip_miles
+    where: "trip_miles > 0 AND trip_miles <= 100 AND trip_time > 0 AND trip_time <= 21600"
+  fhvhv_total_hours:
+    fact: fhvhv_trips
+    agg: sum
+    expr: "trip_time / 3600.0"
+    where: "trip_miles > 0 AND trip_miles <= 100 AND trip_time > 0 AND trip_time <= 21600"
+  fhvhv_avg_speed_mph: {expr: "fhvhv_total_miles / nullif(fhvhv_total_hours, 0)"}
+  fhvhv_mean_trip_speed_mph:
+    fact: fhvhv_trips
+    agg: avg
+    expr: "trip_miles / (trip_time / 3600.0)"
+    where: "trip_miles > 0 AND trip_miles <= 100 AND trip_time > 0 AND trip_time <= 21600"
+  # the day is the request's period; these conditions describe any spring-forward
+  # skipped hour: a trip that starts before 02:00 and ends at or after 03:00
+  fhvhv_dst_crossing_trips:
+    fact: fhvhv_trips
+    agg: count
+    where: "extract(hour FROM pickup_datetime) < 2 AND dropoff_datetime >= date_trunc('day', pickup_datetime) + INTERVAL 3 HOUR"
+  fhvhv_dst_wall_seconds:
+    fact: fhvhv_trips
+    agg: sum
+    expr: "date_diff('second', pickup_datetime, dropoff_datetime)"
+    where: "extract(hour FROM pickup_datetime) < 2 AND dropoff_datetime >= date_trunc('day', pickup_datetime) + INTERVAL 3 HOUR"
+  fhvhv_dst_trip_time_seconds:
+    fact: fhvhv_trips
+    agg: sum
+    expr: trip_time
+    where: "extract(hour FROM pickup_datetime) < 2 AND dropoff_datetime >= date_trunc('day', pickup_datetime) + INTERVAL 3 HOUR"
+  fhvhv_dst_overstated_seconds:
+    fact: fhvhv_trips
+    agg: sum
+    expr: "date_diff('second', pickup_datetime, dropoff_datetime) - trip_time"
+    where: "extract(hour FROM pickup_datetime) < 2 AND dropoff_datetime >= date_trunc('day', pickup_datetime) + INTERVAL 3 HOUR"
+  fhvhv_dst_skipped_hour_pickups:
+    fact: fhvhv_trips
+    agg: count
+    where: "extract(hour FROM pickup_datetime) = 2"
+  fhvhv_dst_wall_hours: {expr: "fhvhv_dst_wall_seconds / 3600.0"}
+  fhvhv_dst_trip_time_hours: {expr: "fhvhv_dst_trip_time_seconds / 3600.0"}
+  fhvhv_dst_overstated_hours: {expr: "fhvhv_dst_overstated_seconds / 3600.0"}
+
+  # New Year's Eve crossings, by service
+  yellow_nye_crossing:
+    fact: yellow_trips
+    agg: count
+    where: "month(tpep_pickup_datetime) = 12 AND day(tpep_pickup_datetime) = 31 AND month(tpep_dropoff_datetime) = 1 AND day(tpep_dropoff_datetime) = 1"
+  green_nye_crossing:
+    fact: green_trips
+    agg: count
+    where: "month(lpep_pickup_datetime) = 12 AND day(lpep_pickup_datetime) = 31 AND month(lpep_dropoff_datetime) = 1 AND day(lpep_dropoff_datetime) = 1"
+  fhvhv_nye_crossing:
+    fact: fhvhv_trips
+    agg: count
+    where: "month(pickup_datetime) = 12 AND day(pickup_datetime) = 31 AND month(dropoff_datetime) = 1 AND day(dropoff_datetime) = 1"
+  yellow_dec31_23h_pickups:
+    fact: yellow_trips
+    agg: count
+    where: "month(tpep_pickup_datetime) = 12 AND day(tpep_pickup_datetime) = 31 AND extract(hour FROM tpep_pickup_datetime) = 23"
+  green_dec31_23h_pickups:
+    fact: green_trips
+    agg: count
+    where: "month(lpep_pickup_datetime) = 12 AND day(lpep_pickup_datetime) = 31 AND extract(hour FROM lpep_pickup_datetime) = 23"
+  fhvhv_dec31_23h_pickups:
+    fact: fhvhv_trips
+    agg: count
+    where: "month(pickup_datetime) = 12 AND day(pickup_datetime) = 31 AND extract(hour FROM pickup_datetime) = 23"
+  yellow_jan1_pickups:
+    fact: yellow_trips
+    agg: count
+    where: "month(tpep_pickup_datetime) = 1 AND day(tpep_pickup_datetime) = 1"
+  green_jan1_pickups:
+    fact: green_trips
+    agg: count
+    where: "month(lpep_pickup_datetime) = 1 AND day(lpep_pickup_datetime) = 1"
+  fhvhv_jan1_pickups:
+    fact: fhvhv_trips
+    agg: count
+    where: "month(pickup_datetime) = 1 AND day(pickup_datetime) = 1"
+  nye_crossings:
+    expr: "yellow_nye_crossing + green_nye_crossing + fhvhv_nye_crossing"
+  dec31_23h_pickups:
+    expr: "yellow_dec31_23h_pickups + green_dec31_23h_pickups + fhvhv_dec31_23h_pickups"
+  jan1_pickups:
+    expr: "yellow_jan1_pickups + green_jan1_pickups + fhvhv_jan1_pickups"
+
+  # CBD congestion fee, by service
+  yellow_cbd_net: {fact: yellow_trips, agg: sum, expr: cbd_congestion_fee}
+  green_cbd_net: {fact: green_trips, agg: sum, expr: cbd_congestion_fee}
+  fhvhv_cbd_net: {fact: fhvhv_trips, agg: sum, expr: cbd_congestion_fee}
+  yellow_cbd_paying:
+    fact: yellow_trips
+    agg: count
+    where: "cbd_congestion_fee > 0"
+  green_cbd_paying:
+    fact: green_trips
+    agg: count
+    where: "cbd_congestion_fee > 0"
+  fhvhv_cbd_paying:
+    fact: fhvhv_trips
+    agg: count
+    where: "cbd_congestion_fee > 0"
+  yellow_cbd_negative:
+    fact: yellow_trips
+    agg: count
+    where: "cbd_congestion_fee < 0"
+  green_cbd_negative:
+    fact: green_trips
+    agg: count
+    where: "cbd_congestion_fee < 0"
+  fhvhv_cbd_negative:
+    fact: fhvhv_trips
+    agg: count
+    where: "cbd_congestion_fee < 0"
+  yellow_cbd_positive_sum:
+    fact: yellow_trips
+    agg: sum
+    expr: cbd_congestion_fee
+    where: "cbd_congestion_fee > 0"
+  green_cbd_positive_sum:
+    fact: green_trips
+    agg: sum
+    expr: cbd_congestion_fee
+    where: "cbd_congestion_fee > 0"
+  fhvhv_cbd_positive_sum:
+    fact: fhvhv_trips
+    agg: sum
+    expr: cbd_congestion_fee
+    where: "cbd_congestion_fee > 0"
+  cbd_trips_paying_fee: {expr: "yellow_cbd_paying + green_cbd_paying + fhvhv_cbd_paying"}
+  cbd_negative_fee_rows: {expr: "yellow_cbd_negative + green_cbd_negative + fhvhv_cbd_negative"}
+  cbd_net_fee_revenue: {expr: "yellow_cbd_net + green_cbd_net + fhvhv_cbd_net"}
+  cbd_positive_fee_sum: {expr: "yellow_cbd_positive_sum + green_cbd_positive_sum + fhvhv_cbd_positive_sum"}
+  cbd_fee_per_paying_trip: {expr: "cbd_positive_fee_sum / nullif(cbd_trips_paying_fee, 0)"}
+  # the older Manhattan congestion surcharge, a different fee
+  yellow_congestion_surcharge: {fact: yellow_trips, agg: sum, expr: congestion_surcharge}
+  green_congestion_surcharge: {fact: green_trips, agg: sum, expr: congestion_surcharge}
+  fhvhv_congestion_surcharge: {fact: fhvhv_trips, agg: sum, expr: congestion_surcharge}
+  all_congestion_surcharge:
+    expr: "yellow_congestion_surcharge + green_congestion_surcharge + fhvhv_congestion_surcharge"
+
+  # all services together, by service or by month
+  trips_all: {expr: "yellow_trips + green_trips + fhvhv_trips"}
+  fhvhv_share_pct: {expr: "100.0 * fhvhv_trips / nullif(trips_all, 0)"}

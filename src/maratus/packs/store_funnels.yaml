@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: the purchase funnel of an online store from its events. Build a model on it:
+#
+#   extends: store_funnels
+#   map: {events: my_events, events.event_name: action, events.event_time: happened_at, events.customer_id: user_id, ...}
+#
+# Every table and column below is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack store_funnels` prints the map with all of them.
+#
+# The steps are Google Analytics 4's recommended ecommerce events (`view_item`, `add_to_cart`, `begin_checkout`,
+# `purchase`); a store whose events have other names writes its own `steps` under `funnels: {buying: ...}`. A funnel
+# here is ordered, within a day of the first step (Amplitude's and Mixpanel's ordered funnel with a conversion window);
+# other events between the steps do not matter. Cart abandonment is Amplitude's: a cart without a checkout completed
+# (a purchase) within 24 hours.
+name: store_funnels
+
+entity: {table: customers, key: customer_id, anchor: first_seen_on}
+
+facts:
+  events: {table: events, date: event_time, entity: customer_id}
+  customers: {table: customers, date: first_seen_on, entity: customer_id}
+
+dimensions:
+  platform: {table: events, expr: platform, description: web or app}
+
+funnels:
+  buying:
+    fact: events
+    within: 1 day
+    steps:
+      viewed: "event_name = 'view_item'"
+      added: "event_name = 'add_to_cart'"
+      began_checkout: "event_name = 'begin_checkout'"
+      purchased: "event_name = 'purchase'"
+  # from a cart straight to a purchase: the funnel of cart abandonment
+  carting:
+    fact: events
+    within: 1 day
+    steps: {added: "event_name = 'add_to_cart'", purchased: "event_name = 'purchase'"}
+
+measures:
+  visitors: {fact: events, agg: count_distinct, expr: customer_id, description: customers with any event}
+  conversion_rate: {expr: "buying.purchased / nullif(buying.viewed, 0)", description: "customers who purchased per customer who viewed an item, in order within a day"}
+  add_to_cart_rate: {expr: "buying.added / nullif(buying.viewed, 0)", description: "added to cart per customer who viewed"}
+  checkout_rate: {expr: "buying.began_checkout / nullif(buying.added, 0)", description: "began checkout per customer who added to cart"}
+  checkout_completion_rate: {expr: "buying.purchased / nullif(buying.began_checkout, 0)", description: "purchased per customer who began checkout"}
+  cart_abandonment_rate: {expr: "1.0 - carting.purchased / nullif(carting.added, 0)", description: "carts not followed by a purchase within a day, per customer who added to cart"}

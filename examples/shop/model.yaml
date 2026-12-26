@@ -1,0 +1,306 @@
+# yaml-language-server: $schema=../../src/maratus/model.schema.json
+# An online shop: orders, ad spend, customers. Every name here is made up.
+name: shop
+
+# The calendar: a fiscal year from February (fiscal_quarter: Feb-Apr, May-Jul ...) and the NRF's 4-5-4 retail calendar
+# (weeks from Sunday, the year ending on the Saturday nearest 31 January): keys of `by` such as fiscal_quarter and
+# retail_month, units of `period`, @shift and @last. Weeks of `week` start on Monday (week_start).
+calendar:
+  fiscal_year_start: february
+  retail: {weeks: 4-5-4, year_end: january}
+
+tables:
+  customers: {key: customer_id}
+  # a table joins others too: an order reaches its campaign, and through it the campaign's agency
+  campaigns: {key: campaign_id, joins: {agencies: agency_id}}
+  agencies: {key: agency_id}
+  # the same campaigns in a second role: the campaign that brought the customer, with its own role of the agencies
+  acq_campaigns: {table: campaigns, key: campaign_id, joins: {acq_agencies: agency_id}}
+  acq_agencies: {table: agencies, key: agency_id}
+  plans: {key: plan}
+  # every fact on the table subscriptions reaches the plan's row (a fact's own `joins` are for that fact only)
+  subscriptions: {joins: {plans: plan}}
+  products: {key: product_id, joins: {product_categories: product_id}}
+  # a bridge: several rows per product (a product in several categories), so a row of events has several categories
+  product_categories: {bridge: product_id, joins: {categories: category_id}}
+  categories: {key: category_id}
+  customer_segments: {bridge: customer_id}
+  currencies: {key: currency}
+
+# Whose cohorts we count, and the date a customer's life starts. `joins` are attributes of the customer
+# kept in other tables: every fact with a customer reaches them through the customer's row.
+# A life can start on another day too: a request with "anchor": "signup" counts cohorts, life windows and steps of
+# life from the sign-up (`anchor` is the default, a name of `anchors` or a column).
+entity:
+  table: customers
+  key: customer_id
+  anchor: first_order
+  anchors: {first_order: first_order_date, signup: signup_date}
+  joins: {acq_campaigns: acq_campaign_id, customer_segments: customer_id}
+  # steps of life of the model's own, next to life_day … life_quarter: 14 days a step (0, 1, 2…), and brackets of days of
+  # life, each named by its first day (0; 1-6; 7-29; 30 and later)
+  steps: {life_fortnight: 14, life_bracket: [0, 1-6, 7-29, 30+]}
+  # a second time axis: whole days, weeks and hours since the sign-up (account_day, account_week, account_hour in `by`),
+  # negative for what a customer did before signing up
+  axes: {account: {since: signup_at, units: [hour, day, week]}}
+
+facts:
+  # an order has a second date, the day of its refund: a measure with `date: refunded` is counted on that day
+  orders: {table: orders, date: order_date, dates: {refunded: refunded_on}, entity: customer_id, joins: {campaigns: campaign_id, currencies: currency}}
+  # an ad's campaign plays both roles: the campaign of the ad and the campaign that brings customers
+  spend: {table: ad_spend, date: day, joins: {campaigns: campaign_id, acq_campaigns: campaign_id}}
+  # the entity table as a fact: one row per customer, dated by the first order — the size of a cohort
+  customers: {table: customers, date: first_order_date, entity: customer_id}
+  # ... and dated by the sign-up: the size of a cohort when a request's anchor is signup (an ordinary fact otherwise)
+  signups: {table: customers, date: signup_date, entity: customer_id}
+  # events of the site, with their time: the order of a funnel's steps
+  events: {table: events, date: event_time, entity: customer_id, joins: {campaigns: campaign_id, products: product_id}}
+  # facts of intervals: a row holds from `from` until `to` (that moment not included; empty: still open), or until the
+  # next row of the same key: a subscription, a support ticket, a balance after each change of a wallet
+  subscriptions: {table: subscriptions, from: started_on, to: ended_on, entity: customer_id}
+  tickets: {table: tickets, from: opened_at, to: closed_at, entity: customer_id}
+  wallet: {table: wallet, from: changed_at, until_next: customer_id, entity: customer_id}
+  # exchange rates: a rate holds from its day until the next rate of the same currency
+  rates: {table: fx_rates, from: day, until_next: currency, joins: {currencies: currency}}
+  # tags of a product's price as the pages showed it, at a time
+  price_tags: {table: price_tags, date: seen_at, joins: {products: product_id}}
+  # a fact of changes: the engine derives a product's price in force from its tags, a row where the price seen changes
+  # (tags without a price above 0 left out; two tags at one moment: the higher price), holding until the next change
+  prices:
+    changes: {of: price_tags, key: product_id, value: price, where: "price > 0", pick: max}
+    joins: {products: product_id}
+    # the price before each change: the product's previous row (the fact has no entity, so `previous_per` says whose)
+    previous: {previous_price: price}
+    previous_per: product_id
+  # one row per calendar day: the days of a row's period. It reaches no dimension, and `unlinked: whole` makes a breakdown
+  # or a filter it cannot reach leave it whole (DAX's date table), so it holds the days of the row's period by country too
+  days: {table: calendar, date: day, unlinked: whole}
+  # checkouts with their moment (`time`): an experiment reads them from the moment of a unit's exposure, not its day
+  checkouts: {table: checkouts, date: checked_out_at, time: checked_out_at, entity: customer_id}
+
+dimensions:
+  channel: {table: campaigns, expr: channel, description: channel of the order or of the ad}
+  acq_channel: {table: acq_campaigns, expr: channel, description: channel that brought the customer, synonyms: [acquisition channel, source]}
+  agency: {table: agencies, description: the agency of the order's campaign (two joins away)}
+  acq_agency: {table: acq_agencies, expr: agency, description: the agency of the campaign that brought the customer (three joins away)}
+  product_name: {table: products}
+  # through a bridge: an event of a product in two categories is counted in each of them, once, and once in the total
+  category: {table: categories, description: a category of the event's product; a product may have several}
+  department: {table: categories}
+  segment: {table: customer_segments, description: a segment of the customer; a customer may be in several}
+  # words for an assistant: other names, and values as they are in the data ("Germany" is DE here)
+  country: {table: customers, expr: country, synonyms: [market], examples: [DE, FR, US]}
+  status: {table: orders, expr: status}
+  # a visit of the site lasts two days at most (its events are within that time of each other): a dimension per session
+  # reads only the events near the period, not every event up to as_of
+  session: {table: events, expr: visit_id, longest: 2 days, description: a visit of the site}
+  product: {table: events, expr: product_id, description: the product an event is about}
+  # a measure counted per customer, as a dimension of the customer: a breakdown, a filter, a condition of a modifier
+  orders_d7: {measure: orders@D7, description: orders in the customer's first 7 days}
+  # ... any measure: a formula per customer, in bins (the lower edge of each: 0, 50, 100, 200)
+  customer_aov: {measure: aov, bins: [0, 50, 100, 200], description: "the customer's average order, in bins"}
+  # a visit (a session): a customer's orders of one day; a measure counted per visit, as a dimension of its orders
+  visit: {table: orders, expr: "concat(customer_id, '/', order_date)", longest: 1 day, description: a customer's orders of one day}
+  visit_orders: {measure: orders, per: visit, description: orders in the same visit}
+  visit_refunds: {measure: orders@refunded, per: visit, description: refunded orders in the same visit}
+  session_carts: {measure: carts, per: session, description: carts in the same session (a session may cross midnight)}
+  plan: {table: subscriptions, expr: plan, description: the plan of a subscription, examples: [basic, pro, legacy]}
+  # a state as a dimension of any fact of the customer: the plan in force at the time of the row (an order, an event)
+  plan_then: {fact: subscriptions, expr: plan, description: "the customer's plan at the time of the row, empty without one"}
+  # ... just before that time: the plan a change left (an order on the day a plan starts: the plan before it); on an
+  # end of a subscription, read when it ends, the plan it ended into
+  plan_before: {fact: subscriptions, expr: plan, before: true, description: "the customer's plan just before the time of the row"}
+  # ... or a column of a table the subscription joins: the tier of that plan
+  tier_then: {fact: subscriptions, table: plans, expr: tier, description: "the tier of the customer's plan at the time of the row"}
+  # ... and the wallet's balance at the moment of the row (a change holds until the customer's next one)
+  wallet_then: {fact: wallet, expr: "CASE WHEN balance >= 250 THEN 'high' ELSE 'low' END", description: the wallet's balance at the time of the row}
+  currency: {table: currencies, examples: [USD, EUR, GBP]}
+  # ... and per a value of a dimension instead of the customer: the rate of the row's currency in force at the row's time
+  usd_rate: {fact: rates, expr: usd_per_unit, per: currency, description: "US dollars per unit of the row's currency, on the row's day"}
+  # ... and the price in force of the row's product, from the changes the engine derived
+  price_then: {fact: prices, expr: price, per: product_name, description: "the price of the row's product at the time of the row"}
+
+measures:
+  revenue: {fact: orders, agg: sum, expr: amount, synonyms: [sales, turnover], questions: ["How much did we sell last month?"]}
+  orders: {fact: orders, agg: count}
+  checkouts: {fact: checkouts, agg: count, description: days a customer checked out}
+  checkout_value: {fact: checkouts, agg: sum, expr: amount, description: what a customer paid at checkout}
+  buyers: {fact: orders, agg: count_distinct, expr: customer_id}
+  tips: {fact: orders, agg: sum, expr: tip, description: "tips; empty where orders have no tip recorded, 0 without orders"}
+  # the same rows on their other date: refunds in the month of the refund, not of the order (DAX's USERELATIONSHIP)
+  refunds: {fact: orders, date: refunded, agg: count, where: refunded_on IS NOT NULL, description: "orders refunded, on the day of the refund"}
+  refunded_amount: {fact: orders, date: refunded, agg: sum, expr: amount, where: refunded_on IS NOT NULL, description: "amount refunded, on the day of the refund"}
+  # a value read through a dimension: each order at the rate of its currency on its day (none: the order has no value)
+  revenue_usd: {fact: orders, agg: sum, expr: "amount * {usd_rate}", description: "revenue in US dollars at each order's rate; empty without one"}
+  new_customers: {fact: customers, agg: count}
+  signed_up: {fact: signups, agg: count, description: customers who signed up}
+  # with "anchor": "signup", conversion@D7 is the share of a sign-up cohort that ordered in its first 7 days
+  conversion: {expr: "new_customers / nullif(signed_up, 0)", description: first orders per sign-up}
+  spend: {fact: spend, agg: sum, expr: cost}
+  aov: {expr: "revenue / nullif(orders, 0)"}
+  arpu: {expr: "revenue / nullif(new_customers, 0)"}
+  cac: {expr: "spend / nullif(new_customers, 0)"}
+  roas: {expr: "revenue / nullif(spend, 0)"}
+  retention: {expr: "buyers / nullif(new_customers, 0)", questions: ["How many new customers came back on day 30 or later?"]}
+  repeat_share: {expr: "new_customers@D7@share(repeat_d7)", description: share of a cohort with two orders or more in its first 7 days}
+  # a guard against small samples: empty where fewer than 20 customers bought (counted in the same context as the measure)
+  arppu: {expr: "revenue / nullif(buyers, 0)", guard: "buyers >= 20", description: revenue per buyer}
+  paid_share: {expr: "revenue@share(paid)"}
+  median_order: {fact: orders, agg: median, expr: amount}
+  p90_order: {fact: orders, agg: quantile(0.9), expr: amount, description: an order larger than 90 % of orders}
+  order_spread: {fact: orders, agg: stddev, expr: amount, description: standard deviation of an order (sample)}
+  campaigns_used: {fact: orders, agg: count_distinct, expr: campaign_id}
+  # nested: a measure per customer (or per value of a dimension) first, then an aggregate over those values
+  campaigns_per_customer: {agg: avg, of: campaigns_used, per: entity}
+  median_customer: {agg: median, of: revenue, per: entity}
+  weakest_country: {agg: min, of: revenue, per: country, description: revenue of the country with the least}
+  # nested over a formula: each customer's revenue and orders, then the ratio, then the median (not the ratio of medians)
+  median_aov: {agg: median, of: aov, per: entity, description: "the median customer's average order"}
+  avg_aov: {agg: avg, of: aov, per: entity, description: "customers' average orders, averaged (each customer counts once)"}
+  # per a calendar grain: each day's revenue, then their average (days without orders are not counted)
+  daily_revenue: {agg: avg, of: revenue, per: day, description: average revenue of a day with orders}
+  # per several keys: a group is a combination of their values (each country's day, not each day)
+  country_day_revenue: {agg: avg, of: revenue, per: [country, day], description: average revenue of a country's day with orders}
+  # a funnel's steps are measures (funnels: below); a conversion is a ratio of two of them
+  purchase_conversion: {expr: "purchase.bought / nullif(purchase.viewed, 0)", description: share of viewers who bought within a day}
+  carts: {fact: events, agg: count, where: "event_type = 'cart'"}
+  # a state is read on a day of each row of the answer (`read`: the last day by default), summed over customers, never over days
+  subscribers: {fact: subscriptions, agg: count_distinct, expr: customer_id, description: customers with a subscription on the last day}
+  mrr: {fact: subscriptions, agg: sum, expr: mrr, description: monthly recurring revenue of the subscriptions on the last day}
+  subscribers_at_start: {fact: subscriptions, agg: count_distinct, expr: customer_id, read: opening, description: customers with a subscription on the first day}
+  subscribed: {fact: subscriptions, agg: count_distinct, expr: customer_id, read: touching, description: customers with a subscription on any day}
+  avg_subscriptions: {fact: subscriptions, agg: count, read: average, description: "subscriptions in force, averaged over the days"}
+  subscription_days: {fact: subscriptions, agg: count, read: each_day, description: days of subscriptions in force}
+  earned: {fact: subscriptions, agg: sum, expr: "mrr * 12 / 365.0", read: each_day, description: the subscriptions' revenue spread over their days}
+  new_subscriptions: {fact: subscriptions, agg: count, read: started}
+  ended_subscriptions: {fact: subscriptions, agg: count, read: ended, description: subscriptions whose last day is in the row}
+  # {day}: the day a state is read on (the last day; each day for read: each_day and average)
+  subscription_age: {fact: subscriptions, agg: avg, expr: "date_diff('day', started_on, {day})", description: "days since each subscription in force started, on the day read"}
+  open_tickets: {fact: tickets, agg: count, description: support tickets open on the last day}
+  ticket_days: {fact: tickets, agg: count, read: each_day, description: days support tickets were open}
+  # the opening and the flows of the same tickets: open at the start + opened - closed = open at the end
+  open_tickets_before: {fact: tickets, agg: count, read: opening, description: support tickets open at the end of the day before}
+  tickets_opened: {fact: tickets, agg: count, read: started}
+  tickets_closed: {fact: tickets, agg: count, read: ended}
+  balance: {fact: wallet, agg: sum, expr: balance, description: customers' wallet balances on the last day}
+  price_tags: {fact: price_tags, agg: count, description: tags of a price seen}
+  priced_products: {fact: prices, agg: count, read: closing, description: products with a price at the end of the day}
+  avg_price: {fact: prices, agg: avg, expr: price, read: closing, description: the average price in force at the end of the day}
+  price_starts: {fact: prices, agg: count, read: started, description: "prices that started: a product's first price, then each change"}
+  price_cuts: {fact: prices, agg: count, read: started, where: "price < previous_price", description: "changes to a lower price than the one before"}
+  cart_value: {fact: events, agg: sum, expr: "{price_then}", where: "event_type = 'cart'", description: "carts at the price in force when carted"}
+  # the days of the row's period (in `period`): whatever else the row is broken down or filtered by
+  calendar_days: {fact: days, agg: count, description: days of the row's period}
+  revenue_per_day: {expr: "revenue / nullif(calendar_days, 0)", description: average revenue per day of the period}
+  carts_per_day: {expr: "carts / nullif(calendar_days, 0)", description: average carts per day of the period}
+
+# Funnels: steps in order within a time limit, per customer (or per session); each step is a measure, purchase.bought.
+funnels:
+  purchase:
+    fact: events
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  session_purchase:
+    fact: events
+    per: session
+    within: 2 hours
+    steps: {viewed: "event_type = 'view'", bought: "event_type = 'purchase'"}
+  # the same product at every step: viewed, carted and bought one product, not viewed one and bought another
+  product_purchase:
+    fact: events
+    hold: product
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+  # bought straight from the cart: no other view between the cart and the purchase; and how long it took (measures
+  # checkout.hours_to_buy, checkout.minutes_to_cart: an aggregate over the customers who got there)
+  checkout:
+    fact: events
+    within: 1 day
+    steps: {viewed: "event_type = 'view'", carted: "event_type = 'cart'", bought: "event_type = 'purchase'"}
+    exclude: {looked_again: {where: "event_type = 'view'", between: [carted, bought]}}
+    times: {hours_to_buy: {agg: median, unit: hours}, minutes_to_cart: {agg: avg, to: carted, unit: minutes}}
+
+# A/B tests: who saw which variant when (several rows per customer are fine: the first exposure counts). A request with
+# "experiment": "new_checkout" has a row per variant, each customer counted from its first exposure (life windows count
+# from it), a customer in two variants in none, measures per unit, the lift against control with its interval, and the
+# sample ratio check against `split` (free_shipping fails it).
+experiments:
+  new_checkout:
+    table: exposures
+    entity: customer_id
+    variant: variant
+    exposed: exposed_at
+    where: "experiment_id = 'new_checkout'"
+    control: control
+    split: {control: 0.5, treatment: 0.5}
+    cuped: 14                       # each measure also adjusted by its value in the 14 days before the exposure
+  free_shipping:
+    table: exposures
+    entity: customer_id
+    variant: variant
+    exposed: exposed_at
+    where: "experiment_id = 'free_shipping'"
+    control: "off"
+    split: {"off": 0.5, "on": 0.5}
+    ends: 2026-03-31
+    sequential: 2000                # read every day: the lifts' intervals always valid, tightest at 2000 units
+
+# Context for any measure: MEASURE@modifier. Besides these, every model has life windows
+# (@D7 — the first 7 days of the customer's life, 0 to 6, @DAY7 — exactly day 7, @life(7, 13)), @shift(-1, month),
+# @total(dimension), @ignore(dimension) and @share.
+modifiers:
+  paid: {filters: {channel: paid}}
+  acq_paid: {filters: {acq_channel: paid}}
+  de: {filters: {country: DE}}
+  outside_de: {filters: {country: {not: [DE]}}, description: "customers outside Germany, those without a country too"}
+  completed: {where: "{status} <> 'refunded'"}
+  refunded: {filters: {status: refunded}}
+  repeat_d7: {where: "{orders_d7} >= 2", description: customers with two orders or more in their first 7 days}
+  no_top1: {trim: {measure: revenue, drop_largest: 1}}
+  no_whales: {trim: {measure: revenue, drop_above: 0.99}}
+  core: {trim: {measure: revenue, drop_above: 0.95, drop_below: 0.05}}
+  # winsorizing: every customer stays, one above the 95th percentile of revenue counts as that percentile
+  capped: {cap: {measure: revenue, quantile: 0.95}, description: each customer's revenue capped at the 95th percentile}
+  orders_capped: {cap: {measure: orders, quantile: 0.9}}
+
+# Controls: a request next to the same rows written by hand on the raw tables ({table} is a model table).
+# engine.reconcile(con) or `python -m maratus reconcile model.yaml shop.duckdb` runs both and compares them.
+controls:
+  arpu_of_the_first_week_by_cohort:
+    request: {measures: [revenue@D7, new_customers@D7, arpu@D7], by: [cohort_month], as_of: 2026-03-20}
+    sql: |
+      WITH c AS (SELECT * FROM {customers} WHERE first_order_date <= DATE '2026-03-20' - 6),
+           r AS (SELECT CAST(date_trunc('month', c.first_order_date) AS DATE) AS m, sum(o.amount) AS v
+                 FROM {orders} o JOIN c ON c.customer_id = o.customer_id
+                 WHERE date_diff('day', c.first_order_date, o.order_date) < 7 GROUP BY 1),
+           n AS (SELECT CAST(date_trunc('month', first_order_date) AS DATE) AS m, count(*) AS v FROM c GROUP BY 1)
+      SELECT n.m, coalesce(r.v, 0), n.v, coalesce(r.v, 0) / n.v FROM n LEFT JOIN r ON r.m = n.m
+  # another anchor: the first week after sign-up, by sign-up month (a request's anchor reaches every measure in it)
+  conversion_of_the_first_week_by_signup:
+    request: {measures: [signed_up@D7, new_customers@D7, conversion@D7], by: [cohort_month], anchor: signup, as_of: 2026-03-20}
+    sql: |
+      SELECT CAST(date_trunc('month', signup_date) AS DATE), count(*),
+             count(*) FILTER (WHERE first_order_date BETWEEN signup_date AND signup_date + 6),
+             count(*) FILTER (WHERE first_order_date BETWEEN signup_date AND signup_date + 6) / count(*)
+      FROM {customers} WHERE signup_date <= DATE '2026-03-20' - 6 GROUP BY 1
+  revenue_per_buyer_by_day:
+    request: {measures: [buyers, arppu], by: [day], totals: true}
+    sql: |
+      SELECT order_date, count(DISTINCT customer_id),
+             CASE WHEN count(DISTINCT customer_id) >= 20 THEN sum(amount) / count(DISTINCT customer_id) END, false
+      FROM {orders} GROUP BY 1
+      UNION ALL
+      SELECT CAST(NULL AS DATE), count(DISTINCT customer_id), sum(amount) / count(DISTINCT customer_id), true FROM {orders}
+
+  # numbers known from elsewhere (a report signed off), no query: the rows themselves
+  revenue_of_the_first_quarter:
+    request: {measures: [revenue], by: [month], period: [2026-01-01, 2026-03-31]}
+    expect: [[2026-01-01, 73023.32], [2026-02-01, 264751.79], [2026-03-01, 334587.48]]
+    tolerance: 0.000001
+
+# Saved requests: `python -m maratus materialize model.yaml shop.duckdb` writes them out after every load,
+# as views or tables of the database (Excel and Power BI read them with their own connectors) or as files.
+saved:
+  cohort_arpu: {request: {measures: [arpu@D30, arpu@D30@no_whales, new_customers@D30], by: [cohort_month]}, description: ARPU of the first 30 days by cohort}
+  monthly: {request: {measures: [revenue, orders, buyers], by: [month], totals: true}, as: table}
+  funnel_by_channel: {request: {measures: [purchase.viewed, purchase.bought, purchase_conversion], by: [channel]}, as: xlsx}

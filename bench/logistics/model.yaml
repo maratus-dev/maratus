@@ -1,0 +1,234 @@
+# US airline on-time performance, marketing carrier, 2023-2024: one row per scheduled flight segment.
+# The views flights_2023 and flights_2024 are plain SELECT * over the published Parquet files (check.py).
+name: logistics
+
+tables:
+  # both years, the columns the questions read
+  flights:
+    union:
+      column: part
+      columns: [FlightDate, Marketing_Airline_Network, Operating_Airline, Flight_Number_Marketing_Airline, Tail_Number, Origin, Dest,
+                      OriginAirportID, DestAirportID, CRSDepTime, CRSArrTime, DepDelay, DepDelayMinutes, DepDel15, ArrDelay, ArrDelayMinutes, ArrDel15,
+                      Cancelled, CancellationCode, Diverted, CRSElapsedTime, ActualElapsedTime, TaxiOut, CarrierDelay, WeatherDelay, NASDelay,
+                      SecurityDelay, LateAircraftDelay, dep_min, arr_min, due_min]
+      parts:
+        y2023: &part
+          table: flights_2023
+          columns:
+            dep_min: "CAST(substr(CRSDepTime, 1, 2) AS INT) * 60 + CAST(substr(CRSDepTime, 3, 2) AS INT)"
+            arr_min: "CAST(substr(CRSArrTime, 1, 2) AS INT) * 60 + CAST(substr(CRSArrTime, 3, 2) AS INT)"
+            # the scheduled landing in minutes after the midnight the day of departure begins with, on the clock of where it lands: 1440 and more is the next day
+            due_min: >-
+              CAST(substr(CRSDepTime, 1, 2) AS INT) * 60 + CAST(substr(CRSDepTime, 3, 2) AS INT) + CAST(CRSElapsedTime AS INT)
+              + (((CAST(substr(CRSArrTime, 1, 2) AS INT) * 60 + CAST(substr(CRSArrTime, 3, 2) AS INT) - CAST(substr(CRSDepTime, 1, 2) AS INT) * 60
+                   - CAST(substr(CRSDepTime, 3, 2) AS INT) - CAST(CRSElapsedTime AS INT) + 720) % 1440 + 1440) % 1440 - 720)
+        y2024:
+          <<: *part
+          table: flights_2024
+  # the time zone of each airport (airports.sql: the published tables have none)
+  airports: {key: code}
+  dest_airport: {table: airports, key: code}
+
+facts:
+  flights:
+    table: flights
+    joins: {airports: Origin, dest_airport: Dest}
+    date: FlightDate
+    time: "FlightDate + to_minutes(dep_min)"
+    ties: [Origin, Dest, Marketing_Airline_Network, Flight_Number_Marketing_Airline]
+    # an aircraft's day is made of the legs it flew: the number of a leg among them, of a leg among those from 04:00, and the leg before
+    row_number:
+      leg: {per: [Tail_Number, FlightDate], where: &flew "Cancelled = 0 AND Tail_Number <> ''"}
+      wave_leg: {per: [Tail_Number, FlightDate], where: "Cancelled = 0 AND Tail_Number <> '' AND CRSDepTime >= '0400'"}
+    # connections: every departure of the airline from the airport a flight is due at, the same day, 40 to 180 minutes after it is due, but not back where it came from
+    pairs:
+      connections:
+        agg: count
+        where: >-
+          Origin = this.Dest AND FlightDate = this.FlightDate AND Marketing_Airline_Network = this.Marketing_Airline_Network AND Dest <> this.Origin
+          AND dep_min - this.due_min BETWEEN 40 AND 180
+      connections_cancelled:
+        agg: count
+        where: >-
+          Origin = this.Dest AND FlightDate = this.FlightDate AND Marketing_Airline_Network = this.Marketing_Airline_Network AND Dest <> this.Origin
+          AND dep_min - this.due_min BETWEEN 40 AND 180 AND Cancelled = 1
+      # both flew, and less than 30 minutes were left between them
+      connections_tight:
+        agg: count
+        where: >-
+          Origin = this.Dest AND FlightDate = this.FlightDate AND Marketing_Airline_Network = this.Marketing_Airline_Network AND Dest <> this.Origin
+          AND dep_min - this.due_min BETWEEN 40 AND 180 AND Cancelled = 0 AND this.Cancelled = 0 AND this.Diverted = 0
+          AND dep_min + DepDelay - (this.due_min + this.ArrDelay) < 30
+    previous_per: [Tail_Number, FlightDate]
+    previous:
+      prev_dest: {expr: Dest, where: *flew}
+      prev_arr_min: {expr: arr_min, where: *flew}
+      prev_arr_delay: {expr: ArrDelay, where: *flew}
+      prev_late: {expr: ArrDel15, where: *flew}
+      prev_diverted: {expr: Diverted, where: *flew}
+
+dimensions:
+  origin_zone: {table: airports, expr: tz}
+  dest_zone: {table: dest_airport, expr: tz}
+  network: {table: flights, expr: Marketing_Airline_Network}
+  operating_carrier: {table: flights, expr: Operating_Airline}
+  flight_number: {table: flights, expr: Flight_Number_Marketing_Airline}
+  origin: {table: flights, expr: Origin}
+  dest: {table: flights, expr: Dest}
+  scheduled_hour: {table: flights, expr: "CAST(substr(CRSDepTime, 1, 2) AS INT) % 24"}
+  flight_date: {table: flights, expr: FlightDate, type: date}
+  year_of_flight: {table: flights, expr: "year(FlightDate)"}
+  period_of_month: {table: flights, expr: "CASE WHEN day(FlightDate) BETWEEN 19 AND 24 THEN 'outage 19-24 Jul' ELSE 'rest of July' END"}
+  leg_of_day: {table: flights, expr: "least(leg, 7)", description: "order of the aircraft's leg in its day, 7 and later pooled"}
+
+  # q13: an airport's unimpeded taxi time
+  unimpeded_min: {measure: p10_taxi_out, per: origin, period: request}
+  # q18: a day's cancel rate against the median day of the year
+  day_cancel_rate: {measure: cancel_rate, per: flight_date, period: request}
+  median_day_cancel_rate: {measure: median_day_rate, per: year_of_flight, period: request}
+  day_type: {expr: "CASE WHEN {day_cancel_rate} > 3 * {median_day_cancel_rate} THEN 'disruption' ELSE 'normal' END"}
+  # q20: back to normal after 19 July 2024
+  usual_day_rate: {measure: median_day_rate, per: network, period: [2024-07-01, 2024-07-18]}
+  normal_threshold: {expr: "greatest(2 * {usual_day_rate}, 0.02)"}
+
+measures:
+  scheduled: {fact: flights, agg: count}
+  cancelled: {fact: flights, agg: count, where: "Cancelled = 1"}
+  diverted: {fact: flights, agg: count, where: "Diverted = 1"}
+  completion_factor: {expr: "1.0 - cancelled / scheduled"}
+  cancel_rate: {expr: "cancelled / scheduled"}
+  divert_rate: {expr: "diverted / scheduled"}
+  ontime_arrivals: {fact: flights, agg: count, where: "ArrDel15 = 0"}
+  late_arrivals: {fact: flights, agg: count, where: "ArrDel15 = 1"}
+  # DOT convention: over all scheduled, cancelled and diverted flights are not on time
+  ontime_rate: {expr: "ontime_arrivals / scheduled"}
+  late_rate: {expr: "late_arrivals / scheduled"}
+  departed: {fact: flights, agg: count, where: "Cancelled = 0 AND DepDelay IS NOT NULL"}
+  departed_on_schedule: {fact: flights, agg: count, where: "Cancelled = 0 AND DepDelay <= 0"}
+  d0_rate: {expr: "departed_on_schedule / departed"}
+  departed_late15: {fact: flights, agg: count, where: "Cancelled = 0 AND DepDel15 = 1"}
+  disrupted: {fact: flights, agg: count, where: "Cancelled = 1 OR DepDel15 = 1"}
+  disrupted_rate: {expr: "disrupted / scheduled"}
+  cancelled_carrier: {fact: flights, agg: count, where: "CancellationCode = 'A'"}
+  cancelled_weather: {fact: flights, agg: count, where: "CancellationCode = 'B'"}
+  cancelled_nas: {fact: flights, agg: count, where: "CancellationCode = 'C'"}
+  cancelled_security: {fact: flights, agg: count, where: "CancellationCode = 'D'"}
+  arrived_3h_late: {fact: flights, agg: count, where: "ArrDelay >= 180"}
+  # scheduled to land on the day it leaves and landed on a later one, both days by the clock of the destination: the departure by
+  # the clock of the origin, and so many minutes after it
+  arrived_after_midnight:
+    fact: flights
+    agg: count
+    where: >-
+      CAST(timezone({dest_zone}, timezone({origin_zone}, FlightDate + to_minutes(dep_min)) + to_minutes(CAST(CRSElapsedTime AS INT))) AS DATE) = FlightDate
+      AND CAST(timezone({dest_zone}, timezone({origin_zone}, FlightDate + to_minutes(dep_min)) + to_minutes(CAST(CRSElapsedTime + ArrDelay AS INT))) AS DATE) > FlightDate
+
+  carrier_min: {fact: flights, agg: sum, expr: CarrierDelay}
+  weather_min: {fact: flights, agg: sum, expr: WeatherDelay}
+  nas_min: {fact: flights, agg: sum, expr: NASDelay}
+  security_min: {fact: flights, agg: sum, expr: SecurityDelay}
+  late_aircraft_min: {fact: flights, agg: sum, expr: LateAircraftDelay}
+  delay_cause_minutes: {expr: "carrier_min + weather_min + nas_min + security_min + late_aircraft_min"}
+  carrier_share: {expr: "carrier_min / delay_cause_minutes"}
+  weather_share: {expr: "weather_min / delay_cause_minutes"}
+  nas_share: {expr: "nas_min / delay_cause_minutes"}
+  security_share: {expr: "security_min / delay_cause_minutes"}
+  late_aircraft_share: {expr: "late_aircraft_min / delay_cause_minutes"}
+
+  avg_late_minutes: {fact: flights, agg: avg, expr: ArrDelayMinutes}
+  avg_signed_delay: {fact: flights, agg: avg, expr: ArrDelay}
+  late_minutes: {fact: flights, agg: sum, expr: ArrDelayMinutes}
+  avg_late_departure_minutes: {fact: flights, agg: avg, expr: DepDelayMinutes, where: "Cancelled = 0"}
+  flown_flights: {fact: flights, agg: count, where: "Cancelled = 0"}
+  dep_with_del15: {fact: flights, agg: count, where: "Cancelled = 0 AND DepDel15 IS NOT NULL"}
+  late15_departure_rate: {expr: "departed_late15 / dep_with_del15"}
+
+  # block time, gate to gate: flown, not diverted, both times known
+  block_flights: &block {fact: flights, agg: count, where: "Cancelled = 0 AND Diverted = 0 AND ActualElapsedTime IS NOT NULL AND CRSElapsedTime IS NOT NULL"}
+  scheduled_block_min: {<<: *block, agg: sum, expr: CRSElapsedTime}
+  actual_block_min: {<<: *block, agg: sum, expr: ActualElapsedTime}
+  over_schedule: {<<: *block, where: "Cancelled = 0 AND Diverted = 0 AND ActualElapsedTime > CRSElapsedTime"}
+
+  taxi_departures: {fact: flights, agg: count, where: "Cancelled = 0 AND TaxiOut IS NOT NULL"}
+  avg_taxi_out: {fact: flights, agg: avg, expr: TaxiOut, where: "Cancelled = 0"}
+  p90_taxi_out: {fact: flights, agg: quantile(0.9), expr: TaxiOut, where: "Cancelled = 0"}
+  p10_taxi_out: {fact: flights, agg: quantile(0.1), expr: TaxiOut, where: "Cancelled = 0"}
+  unimpeded: {fact: flights, agg: min, expr: "{unimpeded_min}", where: "Cancelled = 0 AND TaxiOut IS NOT NULL"}
+  excess_taxi_min: {fact: flights, agg: sum, expr: "greatest(TaxiOut - {unimpeded_min}, 0)", where: "Cancelled = 0 AND TaxiOut IS NOT NULL"}
+
+  # the first departure of each aircraft from 04:00
+  first_departures: &first {fact: flights, agg: count, where: "wave_leg = 1"}
+  first_on_schedule: {fact: flights, agg: count, where: "wave_leg = 1 AND DepDelay <= 0"}
+  first_with_delay: {fact: flights, agg: count, where: "wave_leg = 1 AND DepDelay IS NOT NULL"}
+  first_d0_rate: {expr: "first_on_schedule / first_with_delay"}
+  first_avg_delay: {<<: *first, agg: avg, expr: "greatest(DepDelay, 0)"}
+
+  # turnarounds: the leg the aircraft flew before, the same day, ended where this one starts
+  turns: &turn
+    fact: flights
+    agg: count
+    where: &isturn "leg IS NOT NULL AND prev_dest = Origin AND prev_diverted = 0 AND prev_arr_delay IS NOT NULL AND DepDelay IS NOT NULL AND dep_min - prev_arr_min BETWEEN 0 AND 360"
+  median_scheduled_ground: {<<: *turn, agg: median, expr: "dep_min - prev_arr_min"}
+  median_actual_ground: {<<: *turn, agg: median, expr: "dep_min + DepDelay - (prev_arr_min + prev_arr_delay)"}
+  turns_adding_delay:
+    fact: flights
+    agg: count
+    where: "leg IS NOT NULL AND prev_dest = Origin AND prev_diverted = 0 AND prev_arr_delay IS NOT NULL AND dep_min - prev_arr_min BETWEEN 0 AND 360 AND DepDelay > 0 AND DepDelay > prev_arr_delay"
+  delay_added_rate: {expr: "turns_adding_delay / turns"}
+
+  # propagation along the day
+  departures: {fact: flights, agg: count, where: "leg IS NOT NULL"}
+  departures_late: {fact: flights, agg: count, where: "leg IS NOT NULL AND DepDel15 = 1"}
+  departures_with_del15: {fact: flights, agg: count, where: "leg IS NOT NULL AND DepDel15 IS NOT NULL"}
+  late15_rate: {expr: "departures_late / departures_with_del15"}
+  late_with_known_inbound: {fact: flights, agg: count, where: "DepDel15 = 1 AND leg IS NOT NULL AND prev_dest = Origin AND prev_late IS NOT NULL"}
+  late_after_late: {fact: flights, agg: count, where: "DepDel15 = 1 AND leg IS NOT NULL AND prev_dest = Origin AND prev_late = 1"}
+  share_inbound_also_late: {expr: "late_after_late / late_with_known_inbound"}
+
+  # connections through an airport: pairs of a flight that lands there and one that leaves; of flights due on their own day
+  connections: {fact: flights, agg: sum, expr: connections, where: "due_min < 1440"}
+  lost_leg:
+    fact: flights
+    agg: sum
+    expr: "CASE WHEN Cancelled = 1 OR Diverted = 1 THEN connections ELSE connections_cancelled END"
+    where: "due_min < 1440"
+  too_tight: {fact: flights, agg: sum, expr: connections_tight, where: "due_min < 1440"}
+  broken_rate: {expr: "(lost_leg + too_tight) / connections"}
+
+  # utilisation
+  util_legs: &util {fact: flights, agg: count, where: "leg IS NOT NULL AND Diverted = 0"}
+  util_block_min: {<<: *util, agg: sum, expr: ActualElapsedTime}
+  aircraft: {<<: *util, agg: count_distinct, expr: Tail_Number}
+  aircraft_days: {<<: *util, agg: count_distinct, expr: "Tail_Number || ' ' || CAST(FlightDate AS VARCHAR)"}
+  block_hours_per_aircraft_day: {expr: "util_block_min / 60.0 / aircraft_days"}
+  legs_per_aircraft_day: {expr: "util_legs / aircraft_days"}
+
+  # disruption days and recovery
+  days_with_flights: {fact: flights, agg: count_distinct, expr: FlightDate}
+  median_day_rate: {agg: median, of: cancel_rate, per: day}
+  worst_day_rate: {agg: max, of: cancel_rate, per: day}
+  threshold: {fact: flights, agg: max, expr: "{normal_threshold}"}
+  # q20: the days from 19 July on up to the first one whose rate is not above the threshold (a later relapse is not counted)
+  above_threshold: {expr: "CASE WHEN cancel_rate > threshold THEN 1 ELSE 0 END"}
+  not_yet_normal: {expr: "CASE WHEN running(1 - above_threshold) = 0 THEN 1 ELSE 0 END"}
+  cancelled_before_normal: {expr: "not_yet_normal * cancelled"}
+  outage_days: {agg: sum, of: not_yet_normal, per: day}
+  outage_cancelled: {agg: sum, of: cancelled_before_normal, per: day}
+  days_to_normal: {expr: outage_days@after(2024-07-19)}
+  cancelled_until_normal: {expr: outage_cancelled@after(2024-07-19)}
+  flight_day: {fact: flights, agg: min, expr: FlightDate}
+  normal_day: {expr: "CASE WHEN cancel_rate <= threshold THEN flight_day END"}
+  first_normal: {agg: min, of: normal_day, per: day}
+  first_normal_day: {expr: first_normal@after(2024-07-19)}
+
+  # q11, 14 CFR 399.81: a flight (network, number, origin, destination) in a month with 10+ operations, more than half
+  # of them cancelled or over 30 minutes late
+  bad_operations: {fact: flights, agg: count, where: "Cancelled = 1 OR ArrDelay > 30"}
+  chronic_flag: {expr: "CASE WHEN scheduled >= 10 AND bad_operations > scheduled / 2.0 THEN 1 ELSE 0 END"}
+  chronic_flight_months: {agg: sum, of: chronic_flag, per: [network, flight_number, origin, dest, month]}
+  ever_chronic: {expr: "CASE WHEN chronic_flight_months > 0 THEN 1 ELSE 0 END"}
+  chronic_flights: {agg: sum, of: ever_chronic, per: [network, flight_number, origin, dest]}
+  # a run of chronic months counts once, in its fifth month; a month the flight was not scheduled in ends it
+  chronic_run: {expr: "streak(chronic_flag = 1)"}
+  fifth_month_flag: {expr: "CASE WHEN chronic_run = 5 THEN 1 ELSE 0 END"}
+  runs_over_4_months: {agg: sum, of: fifth_month_flag, per: [network, flight_number, origin, dest, month]}

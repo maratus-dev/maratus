@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: a mobile app, installs, active users and sessions. Build a model on it:
+#
+#   extends: mobile_app
+#   map: {sessions: my_sessions, sessions.duration_seconds: length_ms / 1000.0, users: my_users, ...}
+#
+# Every table and column below is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack mobile_app` prints the map with all of them.
+#
+# The definitions: DAU is the number of unique users active on a day, WAU and MAU those active on at least one day of the
+# 7 and the 30 days (Amplitude); DAU/MAU, "user stickiness", is the users who engaged in the last day over those who
+# engaged in the last 30 days (Google Analytics 4); a session is a stretch of use of the app, and the average session
+# duration and the sessions per user are Amplitude's session metrics; installs are the users on the day they first got the
+# app (GA4 `first_open`, a new user); N-day retention is the share of the installs of a cohort active on day N after the
+# install (Amplitude). The engine counts days of life the same way, the install's day as day 0: day-1 retention is `retention@DAY1`,
+# day-7 `retention@DAY7`. A user is active on a day with a session on it.
+name: mobile_app
+
+entity: {table: users, key: user_id, anchor: installed_on}
+
+facts:
+  # one row per session: its start and its length in seconds
+  sessions: {table: sessions, date: started_at, entity: user_id}
+  # the users' table as a fact: one row per user on the day of the install
+  installs: {table: users, date: installed_on, entity: user_id}
+
+dimensions:
+  platform: {table: users, expr: platform, description: iOS or Android}
+  country: {table: users, expr: country, description: the user's country}
+
+measures:
+  installs: {fact: installs, agg: count, description: "users whose first open is in the row (the size of a cohort)"}
+  active_users: {fact: sessions, agg: count_distinct, expr: user_id, description: "unique users active in the row (by day: DAU)", synonyms: [dau]}
+  sessions: {fact: sessions, agg: count, description: sessions started in the row}
+  session_seconds: {fact: sessions, agg: avg, expr: duration_seconds, description: average session duration in seconds}
+  sessions_per_user: {expr: "sessions / nullif(active_users, 0)", description: average sessions per active user}
+  average_dau: {agg: avg, of: active_users, per: day, description: "active users of a day, averaged over the row's days with a session"}
+  wau: {expr: "active_users@last(7, day)", description: "weekly active users: in the 7 days up to the row's last day"}
+  mau: {expr: "active_users@last(30, day)", description: "monthly active users: in the 30 days up to the row's last day"}
+  stickiness: {expr: "active_users@last(1, day) / nullif(active_users@last(30, day), 0)", description: "DAU/MAU: users active on the row's last day over those active in the 30 days up to it"}
+  retention: {expr: "active_users / nullif(installs, 0)", description: "the share of a cohort active; retention@DAY1 is day-1 retention, retention@DAY7 day-7"}

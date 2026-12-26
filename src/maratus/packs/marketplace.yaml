@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../model.schema.json
+# A pack: a marketplace, sellers and buyers. Build a model on it:
+#
+#   extends: marketplace
+#   map: {sales: my_order_lines, sales.amount: price_cents / 100.0, sales.fee: commission, buyers: my_buyers, ...}
+#
+# Every table and column below is a placeholder, kept as written when the map does not rename it.
+# `python -m maratus pack marketplace` prints the map with all of them.
+#
+# The definitions are those Etsy gives in its annual report (Form 10-K, SEC): GMS (here `gmv`) is the dollar value of
+# the items sold, excluding shipping fees and net of refunds, and is not the marketplace's revenue; the revenue take rate
+# is revenue divided by GMS; an active buyer made at least one purchase in the last 12 months; an active seller had a
+# charge or a sale in the last 12 months (here: a sale). `fee` is what the marketplace keeps of a sale (commission and
+# fees, net of those given back), so `marketplace_revenue` counts only the fees of sales: other revenue of a marketplace
+# (ads, subscriptions) is a fact of its own to add.
+name: marketplace
+
+# A buyer's life starts on the day of the first purchase (computed upstream, as dbt does).
+entity: {table: buyers, key: buyer_id, anchor: first_purchase_on}
+
+tables:
+  sellers: {key: seller_id}
+
+facts:
+  # one row per item line of an order: the day it was sold, its amount (without shipping), what was refunded of it, the fee
+  sales: {table: sales, date: sold_on, entity: buyer_id, joins: {sellers: seller_id}}
+  # the buyers' table as a fact: one row per buyer on the day of the first purchase
+  new_buyers: {table: buyers, date: first_purchase_on, entity: buyer_id}
+
+dimensions:
+  seller: {table: sellers, expr: seller_id, description: the seller of the item}
+  seller_country: {table: sellers, expr: country, description: the seller's country}
+  category: {table: sales, expr: category, description: the item's category}
+
+measures:
+  gmv: {fact: sales, agg: sum, expr: "amount - coalesce(refunded, 0)", description: "gross merchandise sales: items sold, without shipping, net of refunds", synonyms: [gms]}
+  marketplace_revenue: {fact: sales, agg: sum, expr: fee, description: the fees the marketplace keeps of the sales}
+  take_rate: {expr: "marketplace_revenue / nullif(gmv, 0)", description: revenue take rate}
+  items_sold: {fact: sales, agg: count, description: item lines sold}
+  buyers: {fact: sales, agg: count_distinct, expr: buyer_id, description: buyers who purchased in the row}
+  sellers: {fact: sales, agg: count_distinct, expr: seller_id, description: sellers with a sale in the row}
+  active_buyers: {expr: "buyers@last(12, month)", description: "buyers with a purchase in the 12 months up to the row's last day"}
+  active_sellers: {expr: "sellers@last(12, month)", description: "sellers with a sale in the 12 months up to the row's last day"}
+  gmv_per_buyer: {expr: "gmv / nullif(buyers, 0)", description: GMS per buyer who purchased}
+  new_buyers: {fact: new_buyers, agg: count, description: buyers whose first purchase is in the row (the size of a cohort)}

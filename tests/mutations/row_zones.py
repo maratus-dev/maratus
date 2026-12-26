@@ -1,0 +1,53 @@
+"""The mutations of the area `row_zones`: columns of time on clocks of their own (what a mutation is: tests/mutations/__init__.py)."""
+from __future__ import annotations
+
+from .kinds import Mutation
+
+M = Mutation
+OWN = ("test_row_zones.py",)
+MUTATIONS: tuple[Mutation, ...] = (
+    M("row_zones_by_the_clocks", "row_zones", "model/moments.py",
+      "            if self.moment(a) and self.moment(b):\n                n.set(\"this\"",
+      "            if False:\n                n.set(\"this\"",
+      "the time between two moments is the difference of their clocks: 8 h 15 min for 5 h 15 min", ("test_row_zones.py", "test_clock_nights.py")),
+    M("row_zones_day_is_24_hours", "row_zones", "model/moments.py",
+      'return "fine" if unit in FINE else "days" if unit else None',
+      'return "fine" if unit else None',
+      "a day after a moment is 24 hours, not the same time by the clock: 23 or 25 hours in the nights the clocks change", ("test_clock_nights.py",)),
+    M("row_zones_row_before_by_its_clock", "row_zones", "model/moments.py",
+      "return self.column(x) is not None",
+      "return self.column(x) is not None and x.name not in self.c.beside",
+      "the time from the end of the row before is the difference of the clocks: 90 minutes for 30", ("test_clock_nights.py",)),
+    M("row_zones_form_unsaid", "row_zones", "model/moments.py",
+      "                self.left = self.left or n.sql(dialect=READ)\n        elif isinstance(n, exp.Anonymous) and n.name.lower() in (\"date_sub\"",
+      "                pass\n        elif isinstance(n, exp.Anonymous) and n.name.lower() in (\"date_sub\"",
+      "a form read by the clocks is an hour off with no word", ("test_clock_nights.py",)),
+    M("row_zones_midnight_of_the_model", "row_zones", "builder/elapsed.py",
+      'return own_utc_t(over, f"{a}.{START_ZONE}")',
+      "return self._utc_t(over)",
+      "the window of a funnel's start in Tokyo is over at the midnight of the model's zone", OWN),
+    M("row_zones_order_of_the_clocks", "row_zones", "model/facts.py",
+      'or own.held == "instant" else f"{alias}.{own.utc_name}"',
+      'or own.held == "instant" else f"{alias}.{text}"',
+      "a plane that flies west over the date line lands before it leaves, and its flights are in the wrong order", OWN),
+    M("row_zones_cut_by_utc", "row_zones", "builder/facts.py",
+      "side = -EAST if k == 0 else WEST",
+      "side = 0",
+      "the period is cut by the days of UTC on the bare column: the first hours of the day in Tokyo are left out", OWN),
+    M("row_zones_interval_by_the_clocks", "row_zones", "builder/states.py",
+      "(self.no_time_t(f) or t.compare(",
+      "(t.compare(",
+      "a stop from 02:30 to 02:30 in the night the clocks go back holds no time", ("test_clock_nights.py",)),
+    M("row_zones_order_of_an_instant", "row_zones", "row_order.py",
+      "return _keys(f.ordered(alias, f.date) if f.date else",
+      "return _keys(f.start(alias) if f.date else",
+      "of two rows in the hour that comes twice the later one by the clock is the last", ("test_clock_nights.py",)),
+    M("row_zones_in_force_by_the_clocks", "row_zones", "builder/durations.py",
+      "return self._by_instants(self.m.facts[str(self.m.dimensions[name].state)])",
+      "return False",
+      "in the hour that comes twice an order is on the plan of 02:10 in winter time though that of 02:50 in summer time is in force", ("test_clock_nights.py",)),
+    M("row_zones_reader_by_its_clock", "row_zones", "builder/moments.py",
+      "if instant is not None and not by_days:",
+      "if False:",
+      "an order of 02:40 in summer time is read as one of 02:40 in winter time, an hour later, on the next plan", ("test_clock_nights.py",)),
+)

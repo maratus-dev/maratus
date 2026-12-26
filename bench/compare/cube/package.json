@@ -1,0 +1,9 @@
+{
+  "name": "cohort-report-cube",
+  "private": true,
+  "description": "The cohort report of bench/compare in Cube, compiled and run without a server (run.js)",
+  "dependencies": {
+    "@cubejs-backend/duckdb-driver": "1.8.37",
+    "@cubejs-backend/schema-compiler": "1.8.37"
+  }
+}

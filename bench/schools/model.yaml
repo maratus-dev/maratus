@@ -1,0 +1,168 @@
+# New York City public schools: daily attendance, demographic snapshots, grades 3-8 state tests.
+# The tables are the published files, one view each (check.py makes the views); every union, cast and code is said here.
+name: nyc_schools
+
+tables:
+  attendance:
+    union:
+      column: part
+      columns: [dbn, day, enrolled, present, absent, released]
+      parts:
+        a2015: {table: attendance_2015_2018, columns: {dbn: school, day: date}}
+        a2018: {table: attendance_2018_2019, columns: {dbn: school_dbn, day: "CAST(strptime(CAST(date AS VARCHAR), '%Y%m%d') AS DATE)"}}
+  # three releases of the yearly snapshot; `release` orders them (r3 the latest)
+  snapshots:
+    union:
+      column: release
+      columns: [dbn, school_name, year, total_enrollment, asian, black, hispanic, white, ell, swd, poverty, eni]
+      parts:
+        r1:
+          table: demographics_2011_2016
+          columns: {asian: asian_1, black: black_1, hispanic: hispanic_1, white: white_1, ell: english_language_learners_1,
+                    swd: students_with_disabilities_1, poverty: "CAST(poverty_1 AS VARCHAR)", eni: "CAST(NULL AS VARCHAR)"}
+        r2:
+          table: demographics_2013_2018
+          columns: {asian: asian_1, black: black_1, hispanic: hispanic_1, white: white_1, ell: english_language_learners_1,
+                    swd: students_with_disabilities_1, poverty: "CAST(poverty_1 AS VARCHAR)", eni: economic_need_index}
+        r3:
+          table: demographics_2017_2022
+          columns: {ell: english_language_learners, swd: students_with_disabilities, eni: economic_need_index}
+  # every school code of the snapshots and of attendance: a dimension from a measure is empty for a code this table lacks
+  codes:
+    union:
+      column: part
+      columns: [dbn, school_name, year, eni]
+      parts:
+        snap: {table: snapshots}
+        att: {table: attendance, columns: {school_name: "CAST(NULL AS VARCHAR)", year: "CAST(NULL AS VARCHAR)", eni: "CAST(NULL AS VARCHAR)"}}
+  # one row per school code: its name (the latest) and its 2018-19 need index
+  schools:
+    key: dbn
+    groups:
+      of: code_rows
+      per: dbn
+      order: [year]
+      columns:
+        school_name: {agg: last}
+        eni: {agg: max, expr: "CASE WHEN eni LIKE 'Above%' THEN 95.0 ELSE TRY_CAST(replace(eni, '%', '') AS DOUBLE) END", where: "year = '2018-19'"}
+  # one row per calendar day: how many schools reported on it (a full school day has 1,400 or more)
+  days:
+    groups: {of: attendance, per: day, columns: {schools: {agg: count}}}
+  # "s" is the publisher's suppression code
+  math: {source: math_2013_2023, missing: {num_level_3_and_4: s}}
+  ela: {source: ela_2013_2023, missing: {level_3_4: s}}
+
+entity: {table: schools, key: dbn}
+
+facts:
+  attendance: {table: attendance, date: day, entity: dbn, joins: {days: day}}
+  # a school and year is in up to three releases: the latest is read
+  code_rows: {table: codes, date: "DATE '2000-01-01'", entity: dbn}
+  # the same rows with every release, for what the versions rule does not allow (the table of schools)
+  snapshot_rows: {table: snapshots, date: "CAST(substr(year, 1, 4) || '-10-31' AS DATE)", entity: dbn}
+  snapshots:
+    table: snapshots
+    date: "CAST(substr(year, 1, 4) || '-10-31' AS DATE)"
+    entity: dbn
+    versions: {version: release, per: [dbn, year]}
+  # the published rows hold totals of one another: "All Grades" beside the grades, "All Students" beside the groups; a school, its district and the city are levels
+  math: {table: math, date: "make_date(year, 4, 1)", entity: geographic_division, stored_totals: {grade: All Grades, student_category: All Students}, needs_one: report_category}
+  ela: {table: ela, date: "make_date(year, 4, 1)", entity: geographic_subdivision, stored_totals: {grade: All Grades, category: All Students}, needs_one: report_category}
+
+dimensions:
+  dbn: {table: schools, expr: dbn}
+  school_name: {table: schools}
+  eni: {table: schools, description: Economic Need Index of 2018-19 (above 95% counted as 95)}
+  district:
+    facts:
+      attendance: "substr(dbn, 1, 2)"
+      snapshots: "substr(dbn, 1, 2)"
+      math: "CASE WHEN report_category = 'District' THEN lpad(geographic_division, 2, '0') ELSE substr(geographic_division, 1, 2) END"
+      ela: "CASE WHEN report_category = 'District' THEN lpad(geographic_subdivision, 2, '0') ELSE substr(geographic_subdivision, 1, 2) END"
+  borough:
+    facts:
+      attendance: "substr(dbn, 3, 1)"
+      snapshots: "substr(dbn, 3, 1)"
+      math: "substr(geographic_division, 3, 1)"
+      ela: "substr(geographic_subdivision, 3, 1)"
+  sector:
+    facts:
+      snapshots: "CASE WHEN substr(dbn, 1, 2) = '84' THEN 'charter' ELSE 'district' END"
+  school_year: {table: snapshots, expr: year}
+  level:
+    facts: {math: report_category, ela: report_category}
+  grade:
+    facts: {math: grade, ela: grade}
+  test_year:
+    facts: {math: year, ela: year}
+  pupils:
+    facts: {math: student_category, ela: category}
+  test_school_name: {table: math, expr: school_name}
+  schools_that_day: {table: days, expr: schools, description: schools reporting on the row's day}
+  days_of_school: {measure: school_days, period: request, description: days the school reported in the request's period}
+  # the kind of a school by the grades it tested in the request's period
+  tests_of_grade_3: {measure: math_rows@schools_only@grade3, period: request}
+  tests_of_grade_6: {measure: math_rows@schools_only@grade6, period: request}
+  school_kind:
+    expr: "CASE WHEN {tests_of_grade_3} > 0 AND {tests_of_grade_6} > 0 THEN 'K-8' WHEN {tests_of_grade_3} > 0 THEN 'elementary' ELSE 'middle' END"
+  # a school's name at the two ends of the request's period (the latest release of a year first); case and punctuation aside, another name
+  first_name: {fact: snapshot_rows, expr: school_name, take: first, period: request, ties: release desc}
+  last_name: {fact: snapshot_rows, expr: school_name, take: last, period: request, ties: release desc}
+  renamed: {expr: "regexp_replace(lower({first_name}), '[^a-z0-9]', '', 'g') <> regexp_replace(lower({last_name}), '[^a-z0-9]', '', 'g')"}
+
+measures:
+  present: {fact: attendance, agg: sum, expr: present}
+  absent: {fact: attendance, agg: sum, expr: absent}
+  attendance_rate: {expr: "100.0 * present / (present + absent)", description: "present / (present + absent), per cent"}
+  register: {fact: attendance, agg: sum, expr: enrolled, kind: stock, description: pupils on register on a day}
+  membership_days: {fact: attendance, agg: sum, expr: enrolled, description: pupil-days on register}
+  days_reported: {fact: attendance, agg: count_distinct, expr: day}
+  school_days: {fact: attendance, agg: count, description: school-days reported}
+  schools_reporting: {fact: attendance, agg: count_distinct, expr: dbn}
+
+  school_adm: {expr: "membership_days / school_days", description: average daily membership of one school over its own days}
+  school_ada: {expr: "present / school_days", description: average daily attendance of one school over its own days}
+  adm: {agg: sum, of: school_adm, per: entity}
+  ada: {agg: sum, of: school_ada, per: entity}
+  poverty_above_95_schools: {fact: snapshots, agg: count, where: poverty = 'Above 95%'}
+  students: {fact: snapshots, agg: sum, expr: total_enrollment, kind: stock}
+  snapshot_schools: {fact: snapshots, agg: count_distinct, expr: dbn}
+  asian_students: {fact: snapshots, agg: sum, expr: asian, kind: stock}
+  black_students: {fact: snapshots, agg: sum, expr: black, kind: stock}
+  hispanic_students: {fact: snapshots, agg: sum, expr: hispanic, kind: stock}
+  white_students: {fact: snapshots, agg: sum, expr: white, kind: stock}
+  ell_students: {fact: snapshots, agg: sum, expr: ell, kind: stock}
+  swd_students: {fact: snapshots, agg: sum, expr: swd, kind: stock}
+  poor_low: {fact: snapshots, agg: sum, kind: stock, expr: "COALESCE(TRY_CAST(replace(poverty, ',', '') AS INTEGER), 0.95 * total_enrollment)"}
+  poor_high: {fact: snapshots, agg: sum, kind: stock, expr: "COALESCE(TRY_CAST(replace(poverty, ',', '') AS INTEGER), total_enrollment)"}
+
+  math_rows: {fact: math, agg: count, description: published rows}
+  math_tested: {fact: math, agg: sum, expr: number_tested}
+  math_proficient: {fact: math, agg: sum, expr: "CAST(num_level_3_and_4 AS INTEGER)"}
+  math_published_tested: {fact: math, agg: sum, expr: number_tested, where: num_level_3_and_4 IS NOT NULL}
+  math_hidden_tested: {fact: math, agg: sum, expr: number_tested, where: num_level_3_and_4 IS NULL}
+  math_schools: {fact: math, agg: count_distinct, expr: geographic_division}
+  math_suppressed_schools: {fact: math, agg: count_distinct, expr: geographic_division, where: num_level_3_and_4 IS NULL}
+  math_bound_low: {expr: "100.0 * math_proficient / math_tested"}
+  math_bound_high: {expr: "100.0 * (math_proficient + coalesce(math_hidden_tested, 0)) / math_tested"}
+  math_pct: {expr: "100.0 * math_proficient / math_published_tested", description: "tested pupils at levels 3 and 4, per cent, of the rows not suppressed"}
+  ela_tested: {fact: ela, agg: sum, expr: number_tested}
+  ela_proficient: {fact: ela, agg: sum, expr: "CAST(level_3_4 AS INTEGER)"}
+  ela_pct: {expr: "100.0 * ela_proficient / ela_tested"}
+
+modifiers:
+  white: {filters: {pupils: [White]}}
+  black: {filters: {pupils: [Black]}}
+  hispanic: {filters: {pupils: [Hispanic]}}
+  asian: {filters: {pupils: [Asian]}}
+  swd_in_schools: {filters: {level: [School], pupils: [SWD]}}
+  swd_district_row: {filters: {level: [District], pupils: [SWD]}}
+  grade3: {filters: {grade: ['3']}}
+  grade4: {filters: {grade: ['4']}}
+  grade6: {filters: {grade: ['6']}}
+  y2019: {filters: {test_year: [2019]}}
+  y2022: {filters: {test_year: [2022]}}
+  y2013_14: {filters: {school_year: ['2013-14']}}
+  y2021_22: {filters: {school_year: ['2021-22']}}
+  community_districts: {filters: {district: {between: ['01', '32']}}}
+  schools_only: {filters: {level: [School]}}

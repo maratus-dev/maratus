@@ -1,0 +1,103 @@
+# Incident management event log (UCI 498) as a measures model.
+#
+# One published table, a row per logged update of an incident (`number`). Nothing is built upstream: the table of incidents is a
+# table of groups, the group before is a `previous` value, the time in a state is a fact of changes.
+name: support
+
+tables:
+  events: {source: incident_event_log}
+  incidents:
+    groups:
+      of: events
+      per: number
+      order: [sys_mod_count, sys_updated_at, incident_state]
+      columns:
+        opened_at: {agg: min}
+        closed_at: {agg: max}
+        # the publisher's resolved_at is the same on every row of an incident, or missing on every one: then its last Resolved row
+        resolved_at: {agg: max, expr: "coalesce(resolved_at, CASE WHEN incident_state = 'Resolved' THEN sys_updated_at END)"}
+        resolved_at_published: {agg: max, expr: resolved_at}
+        first_worked_at: {agg: min, expr: sys_updated_at, where: "incident_state = 'Active' OR incident_state LIKE 'Awaiting %'"}
+        first_priority: {agg: first, expr: priority}
+        last_priority: {agg: last, expr: priority}
+        first_group: {agg: first, expr: assignment_group}
+        last_group: {agg: last, expr: assignment_group}
+        first_category: {agg: first, expr: category}
+        last_state: {agg: last, expr: incident_state}
+        reassigned: {agg: max, expr: reassignment_count}
+        reopened: {agg: max, expr: reopen_count}
+        # one update with made_sla = false makes the incident a miss
+        missed_updates: {agg: count, where: "NOT made_sla"}
+
+entity: {table: incidents, key: number, anchor: opened_at}
+
+facts:
+  events:
+    date: sys_updated_at
+    entity: number
+    ties: [sys_mod_count, incident_state]
+    previous: {previous_state: incident_state, previous_group: assignment_group}
+  incidents:
+    date: opened_at
+    dates: {resolved: resolved_at, closed: closed_at}
+    entity: number
+  states:
+    changes: {of: events, key: number, value: incident_state}
+
+dimensions:
+  state: {table: events, expr: incident_state, description: state an update leaves the incident in}
+  from_group: {table: events, expr: previous_group, description: assignment group before the update}
+  to_group: {table: events, expr: assignment_group, description: assignment group after the update}
+
+  opened_on: {table: incidents, expr: CAST(opened_at AS DATE), type: date, description: day the incident was opened}
+  priority: {table: incidents, expr: first_priority, values: [1 - Critical, 2 - High, 3 - Moderate, 4 - Low], description: priority at opening}
+  final_priority: {table: incidents, expr: last_priority, values: [1 - Critical, 2 - High, 3 - Moderate, 4 - Low], description: priority on the last update}
+  opening_group: {table: incidents, expr: first_group, description: assignment group at opening}
+  resolving_group: {table: incidents, expr: last_group, description: assignment group on the last update}
+  category: {table: incidents, expr: first_category, description: category at opening}
+  current_state: {table: incidents, expr: last_state, description: state on as_of}
+  reassignments: {table: incidents, expr: reassigned, bins: [0, 1, 2, 4], labels: integer, description: times the group or the analyst changed}
+  hours:
+    table: incidents
+    expr: "CASE WHEN extract(isodow FROM opened_at) <= 5 AND extract(hour FROM opened_at) BETWEEN 8 AND 17 THEN 'business' ELSE 'outside' END"
+    description: opened Monday-Friday 08:00-18:00 or outside
+
+  waiting: {measure: hours_waiting, description: hours the incident waited for the user}
+
+measures:
+  incidents: {fact: incidents, agg: count, description: incidents opened}
+  missed_sla: {fact: incidents, agg: count, where: missed_updates > 0}
+  miss_share: {expr: missed_sla / incidents}
+  changed_priority: {fact: incidents, agg: count, where: first_priority <> last_priority}
+
+  resolved: {fact: incidents, date: resolved, agg: count, description: incidents by the day of their resolution}
+  closed: {fact: incidents, date: closed, agg: count, description: incidents by the day they were closed}
+  reopened: {fact: incidents, date: resolved, agg: count, where: reopened > 0}
+  reopen_share: {expr: reopened / resolved}
+  max_reopens: {fact: incidents, date: resolved, agg: max, expr: reopened}
+
+  median_days_to_close: {fact: incidents, date: resolved, agg: median, unit: days, expr: (epoch(closed_at) - epoch(resolved_at)) / 86400.0}
+  mean_days_to_close: {fact: incidents, date: resolved, agg: avg, unit: days, expr: (epoch(closed_at) - epoch(resolved_at)) / 86400.0}
+  closed_before_5_days: {fact: incidents, date: resolved, agg: count, where: epoch(closed_at) - epoch(resolved_at) < 5 * 86400}
+  closed_in_5_to_6_days: {fact: incidents, date: resolved, agg: count, where: epoch(closed_at) - epoch(resolved_at) BETWEEN 5 * 86400 AND 6 * 86400}
+  closed_after_6_days: {fact: incidents, date: resolved, agg: count, where: epoch(closed_at) - epoch(resolved_at) > 6 * 86400}
+
+  with_resolution: {fact: incidents, agg: count, where: resolved_at IS NOT NULL, description: incidents opened that were ever resolved}
+  median_hours_to_resolve: {fact: incidents, agg: median, unit: hours, expr: (epoch(resolved_at) - epoch(opened_at)) / 3600.0}
+  mean_hours_to_resolve: {fact: incidents, agg: avg, unit: hours, expr: (epoch(resolved_at) - epoch(opened_at)) / 3600.0}
+
+  picked_up: {fact: incidents, agg: count, where: first_worked_at IS NOT NULL}
+  never_picked_up: {fact: incidents, agg: count, where: first_worked_at IS NULL}
+  median_minutes_to_pickup: {fact: incidents, agg: median, unit: minutes, expr: (epoch(first_worked_at) - epoch(opened_at)) / 60.0}
+
+  resolutions: {fact: events, agg: count, where: "incident_state = 'Resolved' AND coalesce(previous_state, '') <> 'Resolved'", description: entries into Resolved}
+  incidents_resolved: {fact: events, agg: count_distinct, expr: number, where: "incident_state = 'Resolved' AND coalesce(previous_state, '') <> 'Resolved'"}
+  handovers: {fact: events, agg: count, where: assignment_group <> previous_group, description: updates that changed the group}
+  incidents_in_state: {fact: events, agg: count_distinct, expr: number, description: incidents with an update that left them in the state}
+  share_in_state: {expr: incidents_in_state / incidents@total(state)@ignore(state), description: share of the opened incidents}
+  updates: {fact: events, agg: count, description: logged updates}
+
+  hours_waiting: {fact: states, agg: sum, read: duration, unit: hours, where: "incident_state = 'Awaiting User Info'"}
+  waited: {fact: incidents, agg: count, where: "{waiting} > 0", description: incidents that waited for the user}
+  median_hours_waiting: {fact: incidents, agg: median, unit: hours, expr: "{waiting}", where: "{waiting} > 0"}
+  mean_hours_waiting: {fact: incidents, agg: avg, unit: hours, expr: "{waiting}", where: "{waiting} > 0"}

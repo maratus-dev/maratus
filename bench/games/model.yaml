@@ -1,0 +1,184 @@
+# PowerWash Simulator research-edition events (bench/games).
+# A plain view per published parquet file is created by check.py; nothing else stands under the model.
+name: games
+
+tables:
+  # the six events that carry the campaign progression (two of them appear with the telemetry switch)
+  progress_events:
+    union:
+      columns: [pid, at, progression]
+      parts:
+        exited: {table: exited_game, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+        completed: {table: job_completed, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+        purchased: {table: item_purchased, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+        prompted: {table: study_prompt_answered, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+        saved: {table: game_saved, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+        state: {table: update_current_state, columns: {at: Time_utc, progression: CampaignProgressionAmount}}
+  # a Career job's log: entered (started or resumed) and completed, in one order
+  job_events:
+    union:
+      column: kind
+      columns: [pid, happened, job, player_job, entry, in_moment]
+      parts:
+        started: {table: job_started, where: "CurrentGameMode = 'Career'", columns: {happened: Time_utc, job: CurrentJobName, player_job: "pid || '|' || CurrentJobName", entry: Time_utc, in_moment: "0"}}
+        resumed: {table: job_resumed, columns: {happened: Time_utc, job: CurrentJobName, player_job: "pid || '|' || CurrentJobName", entry: Time_utc, in_moment: "0"}}
+        completed: {table: job_completed, where: "CurrentGameMode = 'Career'", columns: {happened: Time_utc, job: LastJobCompleted, player_job: "pid || '|' || LastJobCompleted", entry: "CAST(NULL AS TIMESTAMP)", in_moment: "1"}}
+  # survey answers and reward unlocks of the players as one log
+  reward_events:
+    union:
+      column: kind
+      columns: [pid, happened, reward]
+      parts:
+        answer: {table: study_prompt_answered, columns: {happened: Time_utc, reward: null}}
+        unlock: {table: study_reward_unlocked, columns: {happened: Time_utc, reward: RewardId}}
+
+entity:
+  table: demographics
+  key: pid
+  anchor: first_login
+
+facts:
+  demographics: {table: demographics, date: first_login, entity: pid}
+  player_logged_in: {table: player_logged_in, date: Time_utc, entity: pid}
+  exited_game: {table: exited_game, date: Time_utc, entity: pid}
+  job_started: {table: job_started, date: Time_utc, entity: pid}
+  job_resumed: {table: job_resumed, date: Time_utc, entity: pid}
+  job_exited: {table: job_exited, date: Time_utc, entity: pid}
+  job_completed: {table: job_completed, date: Time_utc, entity: pid}
+  task_completed: {table: task_completed, date: Time_utc, entity: pid}
+  subtask_completed: {table: subtask_completed, date: Time_utc, entity: pid}
+  item_purchased: {table: item_purchased, date: Time_utc, entity: pid, row_number: {nth_purchase: pid}}
+  game_saved: {table: game_saved, date: Time_utc, entity: pid}
+  update_current_state: {table: update_current_state, date: Time_utc, entity: pid}
+  study_prompt_answered: {table: study_prompt_answered, date: Time_utc, entity: pid}
+  mood_reported: {table: mood_reported, date: Time_utc, entity: pid}
+  study_reward_unlocked: {table: study_reward_unlocked, date: Time_utc, entity: pid}
+  study_reward_claimed: {table: study_reward_claimed, date: Time_utc, entity: pid}
+  progress_events: {date: at, entity: pid}
+  job_events:
+    date: happened
+    entity: pid
+    previous_per: player_job
+    ties: in_moment
+    previous: {entered_at: {expr: entry, skip_empty: true}}
+    row_number: {copy: [pid, happened, job, kind]}
+  # an unlock: which of the player's it is, and how many answers the player had given by then (one of the same moment counts)
+  reward_events:
+    date: happened
+    entity: pid
+    ties: reward
+    row_number: {nth_unlock: {per: pid, where: "kind = 'unlock'"}}
+    pairs: {answers_before: {agg: count, where: "pid = this.pid AND kind = 'answer' AND this.kind <> kind AND happened <= this.happened"}}
+
+dimensions:
+  # one column under two event names: job_started/CurrentJobName, job_completed/LastJobCompleted
+  job: {facts: {job_started: CurrentJobName, job_completed: LastJobCompleted, job_resumed: CurrentJobName, job_events: job}, description: a job (level)}
+  reward_id: {facts: {study_reward_unlocked: RewardId, study_reward_claimed: RewardId}, description: cosmetic reward}
+  job_mode: {facts: {job_started: CurrentGameMode, job_completed: CurrentGameMode, job_resumed: CurrentGameMode}, description: game mode of a job event}
+  prompt_type: {table: study_prompt_answered, expr: LastStudyPromptType, description: in-game survey prompt}
+  game_mode: {table: study_prompt_answered, expr: "CASE WHEN CurrentGameMode IS NULL OR CurrentGameMode = 'None' THEN 'No level (menu/login)' ELSE CurrentGameMode END", description: game mode, examples: [Career, Special, FreePlay, "No level (menu/login)"]}
+  local_hour: {table: player_logged_in, expr: "CAST(date_part('hour', Time) AS INTEGER)", description: hour of the player's local clock}
+  item: {table: item_purchased, expr: LastItemPurchased, description: purchased item}
+  item_category: {table: item_purchased, expr: "CASE split_part(LastItemPurchased, '_', 1) WHEN 'CLEANINGLIQUID' THEN 'Cleaning liquids' WHEN 'POWERWASHER' THEN 'Washers' WHEN 'EXTENSION' THEN 'Extensions' WHEN 'NOZZLE' THEN 'Nozzles' ELSE 'Cosmetics' END", description: purchased item category}
+  progress_band: {measure: progress_max, bins: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.9999999], labels: ["0-9%", "10-19%", "20-29%", "30-39%", "40-49%", "50-59%", "60-69%", "70-79%", "80-89%", "90-99%", "100%"], description: band of the player's maximum campaign progression}
+  has_menu_answer: {measure: menu_answers, description: number of voluntary menu mood answers}
+  has_prompt_answer: {measure: wellbeing_answers, description: number of in-game Wellbeing prompt answers}
+  latest_balance: {fact: exited_game, expr: CurrentCreditAmount, take: last, where: "CurrentCreditAmount IS NOT NULL", ties: [CurrentCreditAmount desc], description: credit balance at the player's latest exit with a balance}
+  unlock_rank: {table: reward_events, expr: nth_unlock, description: rank of a reward unlock for the player}
+
+measures:
+  # logins and activity
+  logins: {fact: player_logged_in, agg: count, description: player_logged_in events}
+  dau: {fact: player_logged_in, agg: count_distinct, expr: pid, description: distinct players with a login event}
+  new_players: {fact: demographics, agg: count, description: players whose first login is on the row's day}
+  job_starts: {fact: job_started, agg: count, description: job_started events}
+  job_starters: {fact: job_started, agg: count_distinct, expr: pid, description: distinct players starting a job}
+  job_completions: {fact: job_completed, agg: count_distinct, expr: "pid || '|' || CAST(Time_utc AS VARCHAR) || '|' || coalesce(LastJobCompleted, '')", description: "distinct (pid, Time_utc, LastJobCompleted) completed-job events"}
+  purchases: {fact: item_purchased, agg: count, description: item_purchased rows}
+  buyers: {fact: item_purchased, agg: count_distinct, expr: pid, description: distinct buyers}
+  new_buyers: {fact: item_purchased, agg: count, where: "nth_purchase = 1", description: players who bought for the first time}
+  purchases_share: {expr: "purchases / purchases@total"}
+
+  # study prompts and mood
+  prompt_events: {fact: study_prompt_answered, agg: count, description: delivered study prompt events}
+  prompt_answered: {fact: study_prompt_answered, agg: count, where: "response IS NOT NULL", description: study prompt events with a non-null response}
+  prompt_missing: {fact: study_prompt_answered, agg: count, where: "response IS NULL", description: study prompt events with a null response}
+  prompt_players: {fact: study_prompt_answered, agg: count_distinct, expr: pid, where: "response IS NOT NULL", description: distinct players giving a non-null response}
+  prompt_players_reached: {fact: study_prompt_answered, agg: count_distinct, expr: pid, description: "distinct players with a prompt event of this type, response recorded or not"}
+  mean_score: {fact: study_prompt_answered, agg: avg, expr: response, description: mean VAS response}
+  median_score: {fact: study_prompt_answered, agg: median, expr: response, description: median VAS response}
+  score_below_500: {fact: study_prompt_answered, agg: count, where: "response IS NOT NULL AND response < 500"}
+  score_below_300: {fact: study_prompt_answered, agg: count, where: "response IS NOT NULL AND response < 300"}
+  score_at_1000: {fact: study_prompt_answered, agg: count, where: "response = 1000"}
+  share_below_500: {expr: "score_below_500 / prompt_answered"}
+  share_below_300: {expr: "score_below_300 / prompt_answered"}
+  share_at_1000: {expr: "score_at_1000 / prompt_answered"}
+  missing_share: {expr: "prompt_missing / prompt_events"}
+  wellbeing_answers: {fact: study_prompt_answered, agg: count, where: "LastStudyPromptType = 'Wellbeing' AND response IS NOT NULL", description: non-null in-game Wellbeing prompt answers}
+  menu_answers: {fact: mood_reported, agg: count, where: "response IS NOT NULL", description: non-null voluntary menu mood answers}
+  menu_player_avg: {fact: mood_reported, agg: avg, expr: response, where: "response IS NOT NULL"}
+  prompt_player_avg: {fact: study_prompt_answered, agg: avg, expr: response, where: "LastStudyPromptType = 'Wellbeing' AND response IS NOT NULL"}
+  paired_diff: {expr: "menu_player_avg - prompt_player_avg"}
+  mean_menu: {agg: avg, of: menu_player_avg, per: entity}
+  mean_prompt: {agg: avg, of: prompt_player_avg, per: entity}
+  mean_paired_difference: {agg: avg, of: paired_diff, per: entity}
+  median_paired_difference: {agg: median, of: paired_diff, per: entity}
+  players_both: {fact: mood_reported, agg: count_distinct, expr: pid}
+
+  # retention: days 1..7 and 1..30 after the first-login day (life day 0 is that day)
+  d7_players: {expr: "dau@life(1, 7)", description: players back within 7 days after their first day}
+  d30_players: {expr: "dau@life(1, 30)", description: players back within 30 days after their first day}
+  d7_rate: {expr: "d7_players / new_players"}
+  d30_rate: {expr: "d30_players / new_players"}
+
+  # levels
+  career_starters: {fact: job_started, agg: count_distinct, expr: pid, where: "CurrentGameMode = 'Career'"}
+  career_completers: {fact: job_completed, agg: count_distinct, expr: pid, where: "CurrentGameMode = 'Career'"}
+  career_completion_rate: {expr: "career_completers / career_starters"}
+  progress_max: {fact: progress_events, agg: max, expr: progression, description: player's maximum campaign progression}
+  progress_players: {fact: demographics, agg: count, description: players in a progression band}
+  progress_share: {expr: "progress_players / progress_players@total"}
+
+  # rewards
+  reward_unlocks: {fact: study_reward_unlocked, agg: count}
+  reward_unlockers: {fact: study_reward_unlocked, agg: count_distinct, expr: pid}
+  reward_claims: {fact: study_reward_claimed, agg: count}
+  reward_claimers: {fact: study_reward_claimed, agg: count_distinct, expr: pid}
+
+  # sessions
+  sessions_valid: {fact: exited_game, agg: count, where: "CurrentSessionLength BETWEEN 0 AND 1440"}
+  session_minutes: {fact: exited_game, agg: sum, expr: CurrentSessionLength, where: "CurrentSessionLength BETWEEN 0 AND 1440"}
+  median_session: {fact: exited_game, agg: median, expr: CurrentSessionLength, where: "CurrentSessionLength BETWEEN 0 AND 1440"}
+  mean_session: {fact: exited_game, agg: avg, expr: CurrentSessionLength, where: "CurrentSessionLength BETWEEN 0 AND 1440"}
+  p90_session: {fact: exited_game, agg: "quantile(0.9)", expr: CurrentSessionLength, where: "CurrentSessionLength BETWEEN 0 AND 1440"}
+  total_hours: {expr: "session_minutes / 60.0"}
+
+  # economy
+  player_balance: {fact: demographics, agg: sum, expr: "{latest_balance}", description: credit balance at the player's latest exit with a balance}
+  players_with_balance: {fact: demographics, agg: count, where: "{latest_balance} IS NOT NULL"}
+  median_balance: {fact: demographics, agg: median, expr: "{latest_balance}"}
+  mean_balance: {fact: demographics, agg: avg, expr: "{latest_balance}"}
+  total_credits: {fact: demographics, agg: sum, expr: "{latest_balance}"}
+  players_ge_1m: {fact: demographics, agg: count, where: "{latest_balance} >= 1000000"}
+  top_1pct_share: {expr: "total_credits@top_one_percent / total_credits"}
+  top_exact_share: {expr: "1 - total_credits@without_richest / total_credits", description: share of credits held by the top_count richest players}
+
+  # a completion's minutes since the latest entry into that job; a repeated completion row counts once
+  completed_jobs: {fact: job_events, agg: count, where: "kind = 'completed' AND copy = 1 AND date_diff('second', entered_at, happened) / 60.0 BETWEEN 0 AND 1440"}
+  median_job_minutes: {fact: job_events, agg: median, expr: "date_diff('second', entered_at, happened) / 60.0", where: "kind = 'completed' AND copy = 1 AND date_diff('second', entered_at, happened) / 60.0 BETWEEN 0 AND 1440"}
+  p90_job_minutes: {fact: job_events, agg: "quantile(0.9)", expr: "date_diff('second', entered_at, happened) / 60.0", where: "kind = 'completed' AND copy = 1 AND date_diff('second', entered_at, happened) / 60.0 BETWEEN 0 AND 1440"}
+
+  # reward cadence: the answers given before each of a player's first six unlocks
+  unlock_players: {fact: reward_events, agg: count, where: "nth_unlock <= 6"}
+  median_answers_before: {fact: reward_events, agg: median, expr: answers_before, where: "nth_unlock <= 6"}
+  answers_within_one: {fact: reward_events, agg: count, where: "nth_unlock <= 6 AND abs(answers_before - 12 * nth_unlock) <= 1"}
+  share_within_one_of_rule: {expr: "answers_within_one / unlock_players"}
+
+parameters:
+  top_count: {default: 109, values: [100, 109], description: how many of the richest players}
+
+modifiers:
+  wellbeing: {filters: {prompt_type: Wellbeing}}
+  career: {filters: {game_mode: Career}}
+  top_one_percent: {trim: {measure: player_balance, drop_below: 0.99}, description: players in the top 1% of last-exit balance}
+  without_richest: {trim: {measure: player_balance, drop_largest: "{top_count}"}, description: all but the top_count richest players}

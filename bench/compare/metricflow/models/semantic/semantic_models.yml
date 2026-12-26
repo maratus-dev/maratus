@@ -1,0 +1,79 @@
+semantic_models:
+  - name: customers
+    model: ref('stg_customers')
+    defaults:
+      agg_time_dimension: first_order_date
+    entities:
+      - name: customer
+        type: primary
+        expr: customer_id
+    dimensions:
+      - name: first_order_date
+        type: time
+        type_params:
+          time_granularity: day
+    measures:
+      - name: customer_count
+        agg: count_distinct
+        expr: customer_id
+
+  - name: orders
+    model: ref('stg_orders')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: order
+        type: primary
+        expr: order_id
+      - name: customer
+        type: foreign
+        expr: customer_id
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+    measures:
+      - name: revenue
+        agg: sum
+        expr: amount
+      - name: ordering_customers
+        agg: count_distinct
+        expr: customer_id
+
+  - name: customer_d30_scores
+    model: ref('customer_d30_scores')
+    defaults:
+      agg_time_dimension: scored_first_order_date
+    entities:
+      - name: customer_score
+        type: primary
+        expr: customer_id
+      - name: customer
+        type: foreign
+        expr: customer_id
+      - name: cohort
+        type: foreign
+        expr: date_trunc('month', first_order_date)
+    dimensions:
+      - name: scored_first_order_date
+        type: time
+        expr: first_order_date
+        type_params:
+          time_granularity: day
+      - name: score_d30
+        type: categorical
+        expr: revenue_d30
+    measures:
+      - name: scored_customers
+        agg: count_distinct
+        expr: customer_id
+      - name: score_d30_sum
+        agg: sum
+        expr: revenue_d30
+      - name: score_d30_p99
+        agg: percentile
+        expr: revenue_d30
+        agg_params:
+          percentile: 0.99
+          use_discrete_percentile: false

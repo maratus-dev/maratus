@@ -1,0 +1,78 @@
+# Style, types and the DuckDB tests on every supported Python. Tests of the other databases are skipped where none is reachable (docs/databases.md says how each is tested).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -c constraints.txt -e ".[dev]"      # the versions the suite passed on
+      - run: ruff check src tests bench examples
+      - run: mypy
+
+  duckdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        part: ["1/4", "2/4", "3/4", "4/4"] # each part of the suite on a machine of its own (tests/conftest.py, TESTS_PART): in one piece it took over an hour
+        duckdb: [""]                       # the version of constraints.txt
+        include:                           # an older one people still run (docs/databases.md, DuckDB): the engine, the functions, the drawn requests
+          - {python: "3.12", part: "", duckdb: "1.5.6"}
+    env:
+      TESTS_PART: ${{ matrix.part }}
+      DIFFTEST: quick                      # 20 drawn requests a test; the full number is for a release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -c constraints.txt -e ".[dev]"
+      - if: matrix.duckdb != ''
+        run: pip install "duckdb==${{ matrix.duckdb }}" pytz      # DuckDB 1.5 hands Python a TIMESTAMP WITH TIME ZONE through pytz
+      - if: matrix.duckdb == ''
+        run: pytest -q -rs -n auto --dist worksteal --durations=20          # -rs: what was skipped, and why, is in the log
+      - if: matrix.duckdb != ''
+        run: >-
+          pytest -q -rs -n auto --dist worksteal tests/test_duckdb_versions.py tests/test_engine.py tests/test_model_functions.py tests/test_dialect_sql.py
+          tests/test_fewer_passes.py tests/test_features*.py tests/test_hours.py tests/test_approximate.py tests/test_sketches.py tests/test_data_profile.py
+          tests/test_profile*.py tests/test_mcp*.py tests/test_dbt.py tests/test_drafts*.py tests/test_contracts*.py tests/test_pgwire*.py tests/test_rollups.py
+          tests/test_reconcile.py tests/test_invariants.py tests/test_demo.py tests/test_table_stamps.py tests/test_joined*.py tests/test_http_example.py tests/test_differential.py
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install build && python -m build
+      - run: pip install "$(ls dist/*.whl)[mcp]"
+      - run: cd "$RUNNER_TEMP" && python -m maratus check "$GITHUB_WORKSPACE/examples/shop/model.yaml"

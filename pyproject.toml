@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling", "hatch-fancy-pypi-readme"]
+build-backend = "hatchling.build"
+
+[project]
+name = "maratus"
+version = "0.0.1"
+description = "Measures with context (filters, cohort life windows, outlier trimming) compiled to one SQL statement"
+dynamic = ["readme"]                    # README.md with whole addresses, for PyPI (below)
+license = "Apache-2.0"
+requires-python = ">=3.11"
+keywords = ["semantic layer", "metrics", "sql", "cohorts", "analytics", "duckdb", "clickhouse", "postgresql", "mcp"]
+classifiers = ["Development Status :: 3 - Alpha", "Intended Audience :: Developers", "Intended Audience :: Science/Research", "Operating System :: OS Independent",
+               "Programming Language :: Python :: 3.11", "Programming Language :: Python :: 3.12", "Programming Language :: Python :: 3.13", "Programming Language :: Python :: 3.14",
+               "Programming Language :: SQL",
+               "Topic :: Database", "Topic :: Scientific/Engineering :: Information Analysis", "Typing :: Typed"]
+dependencies = ["pyyaml>=6", "sqlglot~=30.37.0",      # sqlglot's SQL changes between versions: the one the tests ran on (constraints.txt)
+                "tzdata; sys_platform == 'win32'"]    # Windows has no time zones for Python: a `timezone` was refused there, and DuckDB gave no TIMESTAMPTZ
+
+[project.optional-dependencies]
+duckdb = ["duckdb>=1.5"]
+mcp = ["duckdb>=1.5", "mcp>=2"]
+excel = ["xlsxwriter>=3.2"]
+dev = ["duckdb>=1.5", "pytest>=8", "pytest-xdist", "pytest-timeout", "hypothesis>=6", "ruff", "mypy>=2", "types-PyYAML", "numpy", "pandas", "polars", "pyarrow", "jsonschema", "mcp>=2", "xlsxwriter>=3.2", "scipy",
+       "psycopg[binary]>=3"]      # the client that speaks to pgwire in its tests: without it they were skipped, all 63, and nothing said so
+bench = ["duckdb>=1.5", "psycopg[binary]>=3", "clickhouse-connect", "pymssql>=2.3", "trino", "oracledb>=2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/maratus"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+timeout = 1800       # a test past 30 minutes hangs; the slowest, a differential test under -n 6, takes some 5 (statements: tests/backends.py)
+markers = ["database: needs a database besides DuckDB (set by tests/conftest.py from the fixture `backend`); -m 'not database' leaves these out"]
+# on Windows the timeout ends the worker's process: under -n, xdist reports "node down: Not properly terminated"
+
+[tool.ruff]
+line-length = 160
+target-version = "py311"
+
+[tool.mypy]
+strict = true
+files = ["src/maratus"]
+python_version = "3.11"      # the oldest supported: a call the standard library has only since is an error here
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["pandas", "pandas.*", "pyarrow", "pyarrow.*", "xlsxwriter", "xlsxwriter.*"]   # optional extras without type information
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["psycopg", "pymssql", "trino", "oracledb", "clickhouse_connect"]              # the databases' clients: the same answer whether `bench` is installed or not
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[project.urls]
+Homepage = "https://github.com/maratus-dev/maratus"
+Documentation = "https://github.com/maratus-dev/maratus/blob/main/docs/guide.md"
+Changelog = "https://github.com/maratus-dev/maratus/blob/main/CHANGELOG.md"
+Issues = "https://github.com/maratus-dev/maratus/issues"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs/img/maratus-volans.jpg"]          # CC BY-SA 2.0: the package holds only what its licence says
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{path = "README.md"}]
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '<source [^>]*>\s*'
+replacement = ''
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'src="(?!https?:)([^"]+)"'
+replacement = 'src="https://raw.githubusercontent.com/maratus-dev/maratus/main/\1"'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?:|mailto:|#)([^)\s]+)\)'
+replacement = '](https://github.com/maratus-dev/maratus/blob/main/\1)'
