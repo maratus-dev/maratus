@@ -65,6 +65,8 @@ and rows of an `until_next` key that start at the same moment (which of them hol
 A hint is a note too: a `count_distinct` of a state (`closing`, `opening`, `each_day`) whose value never has two rows in force at
 once in the data (HR: one assignment per employee at a time) is the same number as a `count`, which is much faster
 ("use count: same number, faster"); nothing is changed.
+A sum over a value that is the same on every row of one key, the freight of an order on each of its lines, is told with both sums: by the rows and once per
+key, and how to count it once ([why](design/repeated-sums.md)); an answer that reads it has the note `SUM_REPEATED`.
 With rollups, it says which of them the saved requests and controls read and why the others are not read (not built,
 built for an earlier day, a dimension they lack), and names a rollup none of them reads.
 

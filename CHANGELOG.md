@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0 a minor version may change names and meanings; every such change is listed here.
 
+## 0.0.4
+
+- **A sum over a value that stands on several rows is told.** A table of order lines with the order's `freight` on each line adds it once a line. The data profile finds it, `check` and the
+  answer say so (note `SUM_REPEATED`) with both sums, by the rows and once per order, and with the way to count it once. No number changes. See
+  [docs/design/repeated-sums.md](docs/design/repeated-sums.md).
+
 ## 0.0.3
 
 - **A wrong number repaired.** A window of dates moved *forward* by a shift, in an answer without a date in `by`, lost its first days: `carts@last(1, month)@shift(1, month)` gave 127
