@@ -5,11 +5,13 @@ import datetime as dt
 import html
 import json
 import math
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from .console import every_character, written
 from .notes import CODES, as_dict
 from .request import CHART_ROWS, FEW, FRACTION, HIGH, LOW
 
@@ -202,27 +204,35 @@ class Result:
         import pyarrow.parquet as pq
         pq.write_table(self.arrow(), path)
 
-    def _cells(self, digits: int, max_rows: int | None) -> tuple[list[list[str]], list[bool], int]:
+    def _cells(self, digits: int, max_rows: int | None, empty: str = EMPTY) -> tuple[list[list[str]], list[bool], int]:
         rows = self.rows if max_rows is None else self.rows[:max_rows]
         numeric = [all(isinstance(r[j], (int, float, Decimal)) or r[j] is None for r in rows) and any(r[j] is not None for r in rows)
                    for j in range(len(self.columns))]
         labels = [dict(self.labels[c]) if self.labels and c in self.labels and c in self.keys else {} for c in self.columns]
-        return [[(labels[j].get(v) if labels[j] else None) or _cell(v, digits) for j, v in enumerate(r)] for r in rows], numeric, len(self.rows) - len(rows)
+        return [[(labels[j].get(v) if labels[j] else None) or (empty if v is None else _cell(v, digits)) for j, v in enumerate(r)] for r in rows], numeric, len(self.rows) - len(rows)
 
     def text(self, digits: int = 2, max_rows: int | None = 50) -> str:
         """The rows as an aligned text table; numbers are rounded for reading only."""
-        cells, numeric, hidden = self._cells(digits, max_rows)
-        widths = [max(len(c), *(len(r[j]) for r in cells)) if cells else len(c) for j, c in enumerate(self.columns)]
+        return self.text_for(None, digits, max_rows)
+
+    def text_for(self, stream: Any, digits: int = 2, max_rows: int | None = 50) -> str:
+        """`text` as a stream can write it (console.py): in an encoding that is not Unicode, a character it lacks is its escape, and an empty value is `-`,
+        since a dash of a code page is another letter to whoever reads the file as UTF-8."""
+        plain = not every_character(stream)
+        cells, numeric, hidden = self._cells(digits, max_rows, "-" if plain else EMPTY)
+        cells, columns = [[written(v, stream) for v in r] for r in cells], [written(c, stream) for c in self.columns]
+        widths = [max(len(c), *(len(r[j]) for r in cells)) if cells else len(c) for j, c in enumerate(columns)]
         def line(r: list[str]) -> str:
             return "  ".join(v.rjust(w) if num else v.ljust(w) for v, w, num in zip(r, widths, numeric)).rstrip()
-        out = [line(list(self.columns)), "  ".join("-" * w for w in widths), *(line(r) for r in cells)]
+        out = [line(columns), "  ".join("-" * w for w in widths), *(line(r) for r in cells)]
         if hidden:
-            out.append(f"… {hidden} more rows")
-        out.extend(f"note: {n}" for n in self.notes)
+            out.append(f"{'...' if plain else '…'} {hidden} more rows")
+        out.extend(written(f"note: {n}", stream) for n in self.notes)
         return "\n".join(out)
 
     def show(self, digits: int = 2, max_rows: int | None = 50) -> None:
-        print(self.text(digits, max_rows))
+        """Print the answer as a table (`text`); whatever the encoding of stdout, it is printed."""
+        print(self.text_for(sys.stdout, digits, max_rows))
 
     def __str__(self) -> str:
         return self.text()

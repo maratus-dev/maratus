@@ -1,6 +1,7 @@
 """Checks of a model once it is built: formulas and their modifiers, nested measures, dimensions from measures, conditions."""
 from __future__ import annotations
 
+import difflib
 from dataclasses import replace
 from typing import Any
 
@@ -458,6 +459,13 @@ def _check_mod(name: str, ref: Any, mod: str, modifiers: dict[str, Modifier], di
         raise ModelError(f"measure {name}: unknown modifier {mod} in {ref.name}@{'@'.join(ref.mods)}{old_modifier(mod) or right_form(mod)}")
 
 
+def meant(word: str, own: str, measures: dict[str, Measure]) -> str:
+    """The measure a formula's unknown name is probably a slip for, as near as a request's refusal takes it; never the measure itself."""
+    words = {n.lower(): n for n in measures if n != own}
+    close = difflib.get_close_matches(word.lower(), words, n=1, cutoff=0.75)
+    return f", did you mean {words[close[0]]}?" if close else ""
+
+
 def check_formulas(measures: dict[str, Measure], modifiers: dict[str, Modifier], dimensions: Any = (), steps: Any = (), anchors: Any = None,
                    axes: Any = ()) -> None:
     """Every formula is valid SQL over known measures and modifiers, and no measure refers to itself."""
@@ -469,7 +477,7 @@ def check_formulas(measures: dict[str, Measure], modifiers: dict[str, Modifier],
             except FormulaError as e:
                 raise ModelError(f"measure {name}: guard: {e}") from e
             if g.columns:
-                raise ModelError(f"measure {name}: guard: unknown measure {g.columns[0]} (a guard refers only to measures)")
+                raise ModelError(f"measure {name}: guard: unknown measure {g.columns[0]}{meant(g.columns[0], name, measures)} (a guard refers only to measures)")
             if not g.refs:
                 raise ModelError(f"measure {name}: guard: {x.guard!r} names no measure (a guard is a condition on measures)")
             for ref in g.refs:
@@ -485,7 +493,7 @@ def check_formulas(measures: dict[str, Measure], modifiers: dict[str, Modifier],
         except FormulaError as e:
             raise ModelError(f"measure {name}: {e}") from e
         if f.columns:
-            raise ModelError(f"measure {name}: unknown measure {f.columns[0]} (a formula refers only to measures)")
+            raise ModelError(f"measure {name}: unknown measure {f.columns[0]}{meant(f.columns[0], name, measures)} (a formula refers only to measures)")
         for k in f.keys:            # rank(x, category), running(x, category): the keys of `by` it goes within
             if k not in dimensions and k not in steps and not calendar_name(k):
                 raise ModelError(f"measure {name}: {k} is not a dimension of the model or of the calendar (rank, running, first, previous and "

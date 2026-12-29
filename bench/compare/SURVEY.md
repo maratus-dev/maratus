@@ -25,7 +25,8 @@ analytics tools (retention and funnels, but not over a semantic model or in SQL 
 
 [ostrict](https://github.com/noscn/ostrict) (0.8.3, Apache-2.0) is the closest project to this one: a YAML model compiled into
 one SQL statement, facts of different grain kept apart, and a refusal with a reason instead of a doubtful number. It supports
-MySQL, MariaDB and SQLite, which this library does not, and keeps its language small on purpose; previous periods, cohorts and
+databases this library does not: MySQL, MariaDB, SQLite, BigQuery (used on a real project, by its README) and, as an experiment, Snowflake; and its CI compares
+the numbers on nine live engines at every run, where ours runs DuckDB and the other databases by hand. It keeps its language small on purpose; previous periods, cohorts and
 per-customer calculations are prepared in SQL or dbt first. On 60 of our own questions every number it returned was right
 (25 Dec 2026, the models written by us); here such calculations are part of the request, and an answer carries notes about the data.
 
@@ -40,15 +41,26 @@ Three neighbours of what this library says about a number (read on 25 Dec 2026):
 - [Datadrift](https://github.com/data-drift/data-drift) keeps snapshots of a metric and reports what changed in its past.
   `engine.revision` keeps none: it needs the time a row was loaded, so it sees late rows and not those rewritten in place.
 
-The open issues of the others confirm two choices. Parameters of a measure at query time (`@D7`, `@last(7, day)`) are
-MetricFlow's most asked-for missing piece ([#1553](https://github.com/dbt-labs/metricflow/issues/1553)); control of which
+The issues of the others touch two choices made here. Parameters of a measure at query time (`@D7`, `@last(7, day)`) are
+an open request to MetricFlow ([#1553](https://github.com/dbt-labs/metricflow/issues/1553)); control of which
 filters reach which measure is open in both MetricFlow ([#1998](https://github.com/dbt-labs/metricflow/issues/1998)) and
-Cube ([#8804](https://github.com/cube-js/cube/issues/8804), cohort retention). And their silent wrong answers (a
-conversion metric dropping its filters, [#2119](https://github.com/dbt-labs/metricflow/issues/2119); Cube's cross join of
-multi-stage inputs "without an error"; rollups truncated to their build range) argue for keeping notes instead of silence.
+Cube ([#8804](https://github.com/cube-js/cube/issues/8804), cohort retention). And silent wrong answers happen to everyone (a
+conversion metric of MetricFlow dropped its filters until August 2026, [#2119](https://github.com/dbt-labs/metricflow/issues/2119); Cube's cross join of
+multi-stage inputs "without an error"; here, before 0.0.2, a fact whose `entity` was forgotten), which argues for notes instead of silence.
 Apache Ossie's draft says the same: "must not return a silently wrong answer".
 
-## What they do better, by theme
+## Where they are ahead
+
+- **Cloud warehouses.** MetricFlow and Cube run on Snowflake, BigQuery, Databricks and Redshift; this library on none of them yet.
+- **A service.** dbt's Semantic Layer and Cube are served to many tools over their own APIs, with users, access rules and caching; this is a library that a program calls.
+- **Who may see which rows.** Cube has access policies for rows and members; here a model hides columns, and rows are the business of the database's role.
+- **Age and company.** Years of production use, paid support, many contributors, integrations with BI tools. This library is new, and few people have used it.
+- **If your metrics already live in dbt** and MetricFlow answers what you ask, stay there: nothing here is worth a second set of definitions.
+
+## What each does well, by theme
+
+Read as a list of what to learn. Much of it has been built here since, such as conditions on a measure's value, the lifecycle of customers and a model built on another
+([the reference](../../docs/reference.md) says what there is).
 
 **Retention and funnels** (product analytics, MetricFlow, sqlctx):
 - retention "on day N" (ours, `@DAY30`) next to "on day N or after" (unbounded) and custom brackets; Mixpanel's
@@ -95,7 +107,7 @@ count, min and max roll up, anything else needs an exact match; a filter of a ro
 ## Not to copy
 
 - Symmetric aggregates (`sum(distinct hash(key) + value)`, LookML, sqlctx): our facts are projected separately and
-  stacked, so rows are never multiplied; and the trick cannot do medians or quantiles.
+  stacked, so rows are never multiplied, for medians and quantiles too. (Looker has `median_distinct` and `percentile_distinct` for such joins, on some databases.)
 - Request values pasted into SQL by templates (Liquid, `FILTER_PARAMS`): values reach SQL only as escaped literals.
 - A join that takes "the first matching row" when a key is not unique (Databricks), a rollup that answers only inside
   its build range (Cube): silent wrong answers.

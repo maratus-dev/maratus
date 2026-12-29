@@ -71,7 +71,7 @@ def test_what_it_leaves_can_be_run(tmp_path, capsys):
     assert main(["demo", "--write", str(folder)]) == 0
     assert sorted(p.name for p in folder.iterdir()) == ["ask.py", "model.yaml", "shop.duckdb"]
     ran = subprocess.run([sys.executable, "-X", "utf8", str(folder / "ask.py")], capture_output=True, check=False, text=True, encoding="utf-8", timeout=60)
-    assert ran.returncode == 0 and "arpu@D30" in ran.stdout, ran.stderr
+    assert ran.returncode == 0 and "spend_per_customer@D30" in ran.stdout, ran.stderr
     capsys.readouterr()
     (folder / "ask.py").write_text("mine", encoding="utf-8")
     assert main(["demo", "--write", str(folder)]) == 2 and "is there already" in capsys.readouterr().err

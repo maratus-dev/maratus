@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "maratus"
-version = "0.0.1"
+version = "0.0.2"
 description = "Measures with context (filters, cohort life windows, outlier trimming) compiled to one SQL statement"
 dynamic = ["readme"]                    # README.md with whole addresses, for PyPI (below)
 license = "Apache-2.0"

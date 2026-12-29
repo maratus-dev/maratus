@@ -60,7 +60,8 @@ an aggregate that does not exist is underlined. Loading a model checks it agains
 expression binds, and keys do not repeat (a repeated key is read once, its differing values empty; without a data profile it would count
 each fact row joined to it more than once). It also notes fact rows whose key has no row in the joined table: they form the
 empty group of its dimensions, or belong to no cohort; rows of a fact of intervals that end before they start (they hold
-on no day); and rows of an `until_next` key that start at the same moment (which of them holds after it the data does not say).
+on no day); a fact that declares no `entity` though its table has the entity's key (`entity: null` says it is meant);
+and rows of an `until_next` key that start at the same moment (which of them holds after it the data does not say).
 A hint is a note too: a `count_distinct` of a state (`closing`, `opening`, `each_day`) whose value never has two rows in force at
 once in the data (HR: one assignment per employee at a time) is the same number as a `count`, which is much faster
 ("use count: same number, faster"); nothing is changed.

@@ -110,7 +110,8 @@ def _dimensions(raw: dict[str, Any], tables: dict[str, str | None], facts: dict[
                 raise ModelError(f"dimension {name}: per: {dim.per} is not a dimension of a table (a value both facts reach: a currency)")
             route = routes[str(dim.state)].get(per.table)
             if route is None:
-                raise ModelError(f"dimension {name}: per: {dim.state} has no link to {dim.per} (a dimension of its table or of a table it joins)")
+                raise ModelError(f"dimension {name}: per: {dim.state} has no link to {dim.per} (a dimension of its table or of a table it joins): "
+                                 + _linked_by(dim.per, per, facts[str(dim.state)], facts, tables))
             if any(h.to in bridges for h in route):
                 raise ModelError(f"dimension {name}: per: {dim.state} reaches {dim.per} through a bridge: a row in force has one value, not several")
             dimensions[name] = replace(dim, per_sql=per.sql)
@@ -124,6 +125,16 @@ def _dimensions(raw: dict[str, Any], tables: dict[str, str | None], facts: dict[
     check_taken_where(dimensions, facts, routes, bridges)
     check_fits(dimensions, facts, routes, bridges)
     return dimensions, parameters
+
+
+def _linked_by(name: str, per: Dimension, state: Fact, facts: dict[str, Fact], tables: dict[str, str | None]) -> str:
+    """What to write so that a fact of intervals and the facts that read it reach one dimension: the join to its table, or a table of its values."""
+    if tables.get(per.table) is not None and all(f.table != per.table for f in facts.values()):
+        return f"give fact {state.name} the join to its table, `joins: {{{per.table}: COLUMN}}`, COLUMN its column with the key of {per.table}"
+    table = next(t for t in (f"{name}s", f"{name}_values", f"{name}_values_") if t not in tables)
+    return (f"it takes a table of the values that both {state.name} and the facts that read the value join. In `tables`, "
+            f"`{table}: {{key: {name}, sql: \"SELECT DISTINCT {name} FROM {{{state.table}}}\"}}`; on each of those facts, `joins: {{{table}: COLUMN}}`, COLUMN its column "
+            f"with the {name}; and the dimension `{name}: {{table: {table}}}`")
 
 
 def _value_types(raw: dict[str, Any], dimensions: dict[str, Dimension]) -> None:

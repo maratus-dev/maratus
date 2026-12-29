@@ -52,7 +52,7 @@ answer says so and points to `search`.
 - **A topic** gives the rest of one subject: `modifiers`, `formulas`, `cohorts`, `funnels`, `define`, `layout` (subtotals, empty periods), `noise`,
   `forecasts`, `experiments`, `chart`, `data` (time zones, what was known at a moment, versions), `speed` (samples). Every key of a request is in the short
   keys or in one topic. A program takes the same as a JSON Schema, `engine.short_schema()`.
-- Of 241 questions about twelve public datasets (some are in `bench/`), 197 are asked with these keys alone, 43 need one topic, one needs two.
+- Of the 241 questions of twelve public datasets, 197 can be written with these keys alone, 43 need one topic, one needs two; this counts what is needed, not what a model will find.
 - **The SQL of an answer** comes when asked for (`sql: true` on `query`, `rows` and `why`): a search of drivers holds a statement for each dimension.
 
 - **A month that is not over** is said by the server (`PERIOD_NOT_OVER`): the row of April holds 14 of its 30 days, and `orders@shift(-1, month)` counts the same days of March.

@@ -4,6 +4,7 @@ that fits costs about two statements a table. `check` reports what it finds; an 
 a request the database refuses is explained by it (engine/answers.py): a misspelt column is the model's, not the request's."""
 from __future__ import annotations
 
+import difflib
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from .sqltree import duckdb_text
 
 Error = Callable[[str], str | None]       # what the database says of a statement (`fault`); None: it runs
 MEANT = re.compile(r'(?:Did you mean|Candidate bindings:)[ :]*"?([^"\n?]+)"?')       # DuckDB's own guess, on a line below the error
+COLUMN = re.compile(r'(?:column named|Referenced column) "([^"]+)"')                 # the column it did not find; its candidates may be as far from it as birth_year from id
 
 CLICKHOUSE = re.compile(r"^Received ClickHouse exception.*?DB::Exception: | ?\(for url \S+\)$", re.DOTALL)       # what its client writes around the error
 
@@ -31,6 +33,10 @@ def fault(run: Callable[[], object]) -> str | None:
         text = CLICKHOUSE.sub("", str(e).strip())
         first = (text.splitlines() or [type(e).__name__])[0]
         meant = MEANT.search(text, len(first))
+        if meant is not None and (asked := COLUMN.search(first)) is not None:
+            near = {c.rsplit(".", 1)[-1].lower(): c for c in re.findall(r'"([^"]+)"', text[meant.start():].split("\n")[0])}
+            close = difflib.get_close_matches(asked[1].lower(), near, n=1)
+            return f"{first.rstrip('!')}; did you mean {near[close[0]]}?" if close else first
         own = meant is not None and not meant[1].strip().startswith(("pg_", "duckdb_", "sqlite_", "information_schema"))      # not one of the catalog's
         return f"{first.rstrip('!')}; did you mean {meant[1].strip()}?" if meant is not None and own else first
     return None

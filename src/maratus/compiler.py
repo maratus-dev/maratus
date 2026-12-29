@@ -166,6 +166,7 @@ from .statement_empty import unmoved
 from .statement_types import Drafted
 from .survival import projects
 from .totals import NotOneScan, _answer, _merges, _ranked_levels
+from .undeclared import own_dated
 from .union_reads import parts_read
 from .written_once import written_once
 
@@ -470,7 +471,7 @@ def _draft(model: Model, query: Query | dict[str, Any], tables: dict[str, str] |
         notes.append(idle)
     notes += by_clocks_notes(model, q, walked)
     return Drafted(statement, sent, Compiled("", columns, tuple(notes), q.by, as_of, q.period, q.cohort, q.snapshot, q.anchor, q.entity, flags, labels,
-                                              tuple(dict.fromkeys(used)), looked, (), reads, added, moment, in_lives=in_lives, from_anchor=_from_anchor(model, q, walked), compared=uses, lookups=lookups, entity_values=entity_values(model, q, walked, lambda m: [own_rows(model, x) for x in _bases(model, m) if x.fact]), parts=parts_read(model, q, walked), windows=own_days, lived=lives_read(model, q, walked, as_of), apart=apart, checks=row_checks(model, q, r, {n.code for n in notes}), told=columns_told(model, q, walked)))
+                                              tuple(dict.fromkeys(used)), looked, (), reads, added, moment, in_lives=in_lives, from_anchor=_from_anchor(model, q, walked), own_dated=own_dated(model, q, walked), compared=uses, lookups=lookups, entity_values=entity_values(model, q, walked, lambda m: [own_rows(model, x) for x in _bases(model, m) if x.fact]), parts=parts_read(model, q, walked), windows=own_days, lived=lives_read(model, q, walked, as_of), apart=apart, checks=row_checks(model, q, r, {n.code for n in notes}), told=columns_told(model, q, walked)))
 
 
 def _reads(model: Model, q: Query, walked: list[Walked]) -> tuple[tuple[tuple[str, bool], ...], tuple[tuple[str, str], ...]]:

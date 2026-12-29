@@ -94,6 +94,7 @@ class Compiled:
     in_lives: tuple[str, ...] = ()       # the facts a measure counts by the cohort or the day of life of their rows, which a row without a date has none of
     # (fact, the anchor's column) of those counted from the anchor's day on: a row dated before it is in no cohort and no day of life from 0
     from_anchor: tuple[tuple[str, str], ...] = ()
+    own_dated: tuple[tuple[str, str], ...] = ()     # (fact without an entity, measure) counted in a cohort or a life window by the rows' own dates (undeclared.py)
     apart: tuple[Apart, ...] = ()        # the facts no measure of the answer counts in its period: their own days are told of, not the period's
     told: tuple[tuple[str, str, tuple[str, ...]], ...] = ()     # (fact, measure, the columns its rows are told apart by): the profile's TOTALS_LIKELY (totals_likely.py)
     checks: RowChecks = NO_CHECKS        # the measures whose rows `run` looks at (row_notes.py)

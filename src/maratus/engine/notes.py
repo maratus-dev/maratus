@@ -21,6 +21,7 @@ from ..repeated import key_notes, keyed, proven, read_keyed
 from ..request import _intervals
 from ..request_keys import answer_key
 from ..row_notes import NO_CHECKS, met, row_notes
+from ..undeclared import undeclared_notes
 from ..version_rows import version_row_notes
 from ..young_notes import there
 from .core import EngineCore
@@ -69,6 +70,7 @@ class Noted(EngineCore):
         facts = {f for f, _ in c.reads} | {*c.lookups}
         more: list[Note] = list(self._key_notes(c.joins, [f.table for f in self._picked(c).facts.values() if f.name in facts]))     # a key that repeats, or was not checked, in a table the statement reads
         p = self.profile
+        more += undeclared_notes(self._picked(c), p.types if p is not None else (), c.own_dated)
         if p is None:
             return noted, more
         noted = there(p, hour_notes(self._picked(c), p, noted))

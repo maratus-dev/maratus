@@ -27,7 +27,7 @@ What works, what comes next, and what is not planned. No dates: a thing is done 
 
 ## Not planned
 
-- Running queries itself, a scheduler or a store of results: the database computes, your tools schedule.
+- A query service, a scheduler or a store of results: the engine sends one statement to your database and hands back the rows; your tools schedule and keep them.
 - A chart or dashboard tool.
 - Automatic removal of repeated rows: facts are counted apart instead, so nothing needs removing.
 - An option for every taste. A feature is added when a real model cannot be written without it.

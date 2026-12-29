@@ -18,4 +18,4 @@ measures:
   spend: {fact: ad_spend, agg: sum, expr: cost}
   new_customers: {fact: customers, agg: count}
   aov: {expr: revenue / order_count, description: average order}
-  arpu: {expr: revenue / new_customers, description: revenue per customer}
+  spend_per_customer: {expr: revenue / new_customers, description: revenue per customer}

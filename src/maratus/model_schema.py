@@ -99,7 +99,7 @@ TYPES: dict[str, dict[str, Any]] = {
     "sample whole": {"measure": TEXT, "above_quantile": QUANTILE, "above_value": {"type": "number"}},
     "fact": {"caveat": TEXT, "table": TEXT, "date": TEXT, "dates": NAMES, "from": TEXT, "to": TEXT, "last_day": TEXT, "until_next": TEXT,
              "open": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}, "latest_end": TEXT,
-             "observed_from": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}, "time": TEXT, "entity": TEXT, "entities": NAMES, "joins": NAMES,
+             "observed_from": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}, "time": TEXT, "entity": {"type": ["string", "null"]}, "entities": NAMES, "joins": NAMES,
              "needs_period": {"anyOf": [{"const": True}, {"type": "integer", "minimum": 1}]},
              "watermark": {"anyOf": [{"type": "boolean"}, TEXT]},
              "loaded_at": TEXT, "freshness": {"$ref": "#/$defs/freshness"},

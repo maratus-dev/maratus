@@ -1032,8 +1032,11 @@
      "description": "the time of a row, which orders a funnel's steps (minutes of the day in a whole-number column order the rows of a day too, but have no hour: an answer that reads one is refused, and `check` says it; write `order_date + to_minutes(minute)`); `date` when absent (a timestamp there keeps the order within a day); a row with a date whose `time` is empty is at the midnight of its day by hours, and before every other row of its day in their order (`previous`, `next`, `take`), which may be any column that orders them (`order_id`)"
     },
     "entity": {
-     "type": "string",
-     "description": "the column with the entity's key; without it the fact has no cohort (ad spend). In braces, a dimension of a table the rows join (`\"{person}\"`: a line belongs to an order, the order to a customer's row, that row to a person), as `date` takes one; a row that reaches none is of no entity"
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "the column with the entity's key; without it the fact's rows are nobody's (ad spend): in a cohort and a life window (`@D30`) each is counted by its own date, in no day of life and under no trim. `null` says that this is meant, where the table has a column that looks like the entity's: else `check` and the note `ENTITY_NOT_DECLARED` ask about it. Only a written `null` says so: in a model's file `entity:` with nothing after it is a line not finished, read as no line (in a model that `extends` another, or in a file with a merge `<<`, both are `null`). In braces, a dimension of a table the rows join (`\"{person}\"`: a line belongs to an order, the order to a customer's row, that row to a person), as `date` takes one; a row that reaches none is of no entity"
     },
     "entities": {
      "type": "object",
@@ -4088,8 +4091,11 @@
      "description": "the time of a row, which orders a funnel's steps (minutes of the day in a whole-number column order the rows of a day too, but have no hour: an answer that reads one is refused, and `check` says it; write `order_date + to_minutes(minute)`); `date` when absent (a timestamp there keeps the order within a day); a row with a date whose `time` is empty is at the midnight of its day by hours, and before every other row of its day in their order (`previous`, `next`, `take`), which may be any column that orders them (`order_id`)"
     },
     "entity": {
-     "type": "string",
-     "description": "the column with the entity's key; without it the fact has no cohort (ad spend). In braces, a dimension of a table the rows join (`\"{person}\"`: a line belongs to an order, the order to a customer's row, that row to a person), as `date` takes one; a row that reaches none is of no entity"
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "the column with the entity's key; without it the fact's rows are nobody's (ad spend): in a cohort and a life window (`@D30`) each is counted by its own date, in no day of life and under no trim. `null` says that this is meant, where the table has a column that looks like the entity's: else `check` and the note `ENTITY_NOT_DECLARED` ask about it. Only a written `null` says so: in a model's file `entity:` with nothing after it is a line not finished, read as no line (in a model that `extends` another, or in a file with a merge `<<`, both are `null`). In braces, a dimension of a table the rows join (`\"{person}\"`: a line belongs to an order, the order to a customer's row, that row to a person), as `date` takes one; a row that reaches none is of no entity"
     },
     "entities": {
      "type": "object",
