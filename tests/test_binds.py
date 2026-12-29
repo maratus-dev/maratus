@@ -8,6 +8,7 @@ import duckdb
 import pytest
 
 from maratus import Engine, ModelWarning, QueryError
+from maratus.binds import fault
 from maratus.model import build
 
 # Four sales, one of a text that is no date: 10 in January, 20 and 30 in February, 40 on no day.
@@ -43,6 +44,16 @@ CASES = [
     (model(measures={"paid": {"fact": "sales", "agg": "sum", "expr": "amont"}}), "paid", ["table sales: column amont, read by measure paid, is not there", "did you mean amount?"]),
     (model(table="saless"), "paid", ["table saless (saless) cannot be read", "did you mean sales?"]),
     (model(measures={"mean": {"fact": "sales", "agg": "avg", "expr": "sold_txt"}}), "mean", ["measure mean: fails", "avg(VARCHAR)"])]
+
+
+def test_a_column_far_from_the_name_is_not_suggested():
+    """DuckDB lists as candidates whatever the table has: of them only a name near the one asked, not merely the first."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE customers (customer_id INT, signup DATE, birth_year INT, branch_id INT, city TEXT)")
+    for asked, meant in (("brnch", "branch_id"), ("id", None), ("town", None), ("birthyear", "birth_year"), ("customer", "customer_id"), ("Signup_date", "signup")):
+        for sql in (f"SELECT customers.{asked} FROM customers", f"SELECT {asked} FROM customers"):
+            said = fault(lambda sql=sql: con.execute(sql))
+            assert said is not None and f'"{asked}"' in said and said.partition("; did you mean ")[2] == (f"{meant}?" if meant else ""), said
 
 
 @pytest.mark.parametrize(("raw", "measure", "words"), CASES, ids=["text date", "no column", "no table", "average of text"])

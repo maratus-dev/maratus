@@ -45,6 +45,9 @@ February 2569.41 / 1741.93 / 0.0390625, March 639.931 / 1852.99 / 1174.89 / 0.06
 
 Written by hand for this report (non-blank lines):
 
+The MetricFlow model is written in the spec of version 0.214, with `measures`. dbt has since replaced them by simple metrics; written in the new spec the model would be
+shorter, by how much was not measured.
+
 | | this library | MetricFlow | Cube |
 |---|---|---|---|
 | model | 10 lines of `examples/shop/model.yaml` (entity, two facts, five measures, one modifier), none of them only for this report | 160 lines of semantic YAML (58 of them for the trim, 42 helper metrics) + 7 lines of SQL in a dbt model + 6 of pass-through models and the time spine | 100 lines of model JS, with 15 SQL expressions in them |

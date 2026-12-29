@@ -88,7 +88,7 @@ def _facts(raw: dict[str, Any], tables: dict[str, str | None], sources: dict[str
                                            loaded_at=_loaded_at(name, v, table), freshness=_freshness(name, v),
                                            changes=derived.get(name), previous_per=previous_per_of(name, v), unlinked=_unlinked(name, v), ahead=ahead, gaps=gaps_of(name, v),
                                            grain=grain_of(name, v, calendar, entities.entity), latest=watermark_true(v, marked),
-                                           not_null=_not_null(name, v), caveat=str(v.get("caveat") or ""), versions=versions_of(name, v), stored_totals=stored_totals_of(name, v), needs_one=needs_one_of(name, v), sessions=sessions_of(name, v), survey=surveys_of(name, v), sample_by=sample_key(name, v, ent) if entities.chosen == entities.main else None)
+                                           not_null=_not_null(name, v), caveat=str(v.get("caveat") or ""), versions=versions_of(name, v), stored_totals=stored_totals_of(name, v), needs_one=needs_one_of(name, v), sessions=sessions_of(name, v), survey=surveys_of(name, v), nobodys="entity" in v and v["entity"] is None, sample_by=sample_key(name, v, ent) if entities.chosen == entities.main else None)
         facts[name] = going_along(facts[name], columns.get(str(entities.main)))
         if name not in derived and table in {f.table for f in facts.values() if f.changes is not None}:
             raise ModelError(f"fact {name}: table {table} is the derived table of a fact of changes; read the database's table by another name")

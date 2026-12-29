@@ -80,7 +80,7 @@ Yours to know or set:
 
 Tested: the rows of every compiled statement in the tests are compared with SQL written by hand and with a second
 implementation of the model's meaning. The other databases are compared with DuckDB's answers.
-That is DuckDB 2.0.1. On 1.5.6 the answers to the 240 questions and to more than 1 000 requests of the tests are compared with 2.0.1's over the
+That is DuckDB 2.0.1. On 1.5.6 the answers to the 241 questions and to more than 1 000 requests of the tests are compared with 2.0.1's over the
 same rows (equal), and the tests of the engine, of the functions and of drawn requests run there.
 
 ### PostgreSQL
@@ -101,7 +101,7 @@ Yours to know or set:
 - PostgreSQL stores rows, not columns: a request over hundreds of millions of rows is slow, see pg_duckdb below.
 
 Tested on PostgreSQL 19: the rows of hundreds of requests are compared with DuckDB's, also on tables of `NUMERIC`,
-`SMALLINT`, enum, `CHAR(3)`, `VARCHAR(80)`, `TIMESTAMP(0)` and `TIMESTAMPTZ` columns, and the answers to the 240 questions of analysts over twelve
+`SMALLINT`, enum, `CHAR(3)`, `VARCHAR(80)`, `TIMESTAMP(0)` and `TIMESTAMPTZ` columns, and the answers to the 241 questions of analysts over twelve
 public datasets. PostgreSQL 16 or later for `try_cast` in a model's SQL (`pg_input_is_valid`).
 
 ### pg_duckdb
@@ -131,7 +131,7 @@ Yours to know or set:
 - `try_cast` and `try_strptime` go by the form of the text: a day the calendar has not (`2024-02-30`) stops the statement. `regexp_extract` is refused by
   name.
 
-Tested on pg_duckdb 1.2.2, as PostgreSQL: rows compared with DuckDB's, the 240 questions too.
+Tested on pg_duckdb 1.2.2, as PostgreSQL: rows compared with DuckDB's, the 241 questions too.
 
 ### ClickHouse
 
@@ -177,7 +177,7 @@ reads otherwise:
 
 Tested on ClickHouse 26.11: the rows of hundreds of requests are compared with DuckDB's, over columns with and without
 `Nullable` and over `UInt32`, `UInt64`, `LowCardinality`, `Enum8`, `FixedString`, `Date`, `DateTime` with and without a
-zone, on a server in UTC+1 and in sessions in Los Angeles and Tokyo; so are the 240 questions of analysts over twelve public datasets.
+zone, on a server in UTC+1 and in sessions in Los Angeles and Tokyo; so are the 241 questions of analysts over twelve public datasets.
 
 ### SQL Server
 
@@ -200,7 +200,7 @@ Yours to know or set:
   any other pattern stops the statement there, by the name of the function.
 
 Tested on SQL Server 2022: the rows of 952 requests are compared with DuckDB's, also on tables of `SMALLINT`, `CHAR(3)`, `NVARCHAR(80)`, `DATETIME2(0)`,
-`DATETIME` and `MONEY` columns, and so are the 240 questions of analysts over twelve public datasets, in the usual collation (one of them asks a regular
+`DATETIME` and `MONEY` columns, and so are 240 of the 241 questions of analysts over twelve public datasets, in the usual collation (one of them asks a regular
 expression). A few of the largest drawn requests take over 30 seconds. Details: [SQL Server](design/sql-server.md).
 
 ### Trino
@@ -224,7 +224,7 @@ Yours to know or set:
   ```
 
 Tested on Trino 484: the rows of hundreds of requests are compared with DuckDB's, also on tables of `CHAR(3)`,
-`VARCHAR(80)`, `TIMESTAMP(3)`, `DECIMAL(20, 6)` and `SMALLINT` columns; so are the 240 questions of analysts over twelve public datasets (`bench/`),
+`VARCHAR(80)`, `TIMESTAMP(3)`, `DECIMAL(20, 6)` and `SMALLINT` columns; so are the 241 questions of analysts over twelve public datasets (`bench/`),
 asked of the same rows by `tests/fields_sweep.py`. The largest requests are refused at the default
 limit of stages.
 
@@ -245,7 +245,7 @@ Yours to know or set:
 - Tables need statistics (`DBMS_STATS`), or plans are poor.
 
 Tested on Oracle AI Database 26ai: the rows of 952 requests are compared with DuckDB's, also on tables of `NUMBER`, `CHAR(3)`, `VARCHAR2(80)`, `DATE` with a
-time and `TIMESTAMP(3)` columns, and so are the 240 questions of analysts over twelve public datasets. Details: [Oracle](design/oracle.md).
+time and `TIMESTAMP(3)` columns, and so are the 241 questions of analysts over twelve public datasets. Details: [Oracle](design/oracle.md).
 
 How the statement differs from database to database, with the measurements: [other databases](design/other-databases.md).
 

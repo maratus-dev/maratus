@@ -61,7 +61,7 @@ def stacked(ready: Sequence[tuple[Model, Query]], q: Query, parts: Sequence[Bran
         return replace(u, rows=at)
     return Drafted(answer, sent, replace(
         first, columns=columns, notes=tuple(notes), keys=q.by, rollups=tuple(_labelled([r.rollups for r in rests], labels, rolled)), probe=looked,
-        reads=every(lambda r: r.reads), in_lives=every(lambda r: r.in_lives), from_anchor=every(lambda r: r.from_anchor), entity_values=every(lambda r: r.entity_values), summed=every(lambda r: r.summed), compared=every(lambda r: r.compared), lookups=every(lambda r: r.lookups), windows=every(lambda r: r.windows), lived=every(lambda r: r.lived), told=every(lambda r: r.told),
+        reads=every(lambda r: r.reads), in_lives=every(lambda r: r.in_lives), from_anchor=every(lambda r: r.from_anchor), own_dated=every(lambda r: r.own_dated), entity_values=every(lambda r: r.entity_values), summed=every(lambda r: r.summed), compared=every(lambda r: r.compared), lookups=every(lambda r: r.lookups), windows=every(lambda r: r.windows), lived=every(lambda r: r.lived), told=every(lambda r: r.told),
         apart=tuple(a for a in rests[0].apart if all(a in r.apart for r in rests)),
         parts=tuple((f, tuple(dict.fromkeys(p for r in rests for g, ps in r.parts if g == f for p in ps))) for f in every(lambda r: [g for g, _ in r.parts])), checks=checks))
 

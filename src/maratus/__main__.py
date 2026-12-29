@@ -61,11 +61,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import Engine, ModelError, QueryError, Reconciliation, Report, SpineTable, answer_schema, load_profile, model_diff, save_profile
+from .console import escaping
 from .data_profile import describe as describe_profile
 from .reconcile import chosen as is_chosen
 from .reconcile import lines, texts
@@ -73,6 +75,7 @@ from .tree import BRANCHES, DEPTH
 
 DIALECTS = ("duckdb", "postgres", "pg_duckdb", "clickhouse", "mssql", "trino", "oracle")
 
+HELD = re.compile(r'(?P<file>"[^"]+").*?(?:File is already open in|Conflicting lock is held in)\s*(?:(?P<who>[^\n]+?) \(PID (?P<pid>\d+)\))?', re.DOTALL)     # DuckDB's words on Windows, elsewhere
 
 START = """Where to start:
   demo                          five questions whose first SQL gives a wrong number, on a shop made in memory
@@ -86,6 +89,11 @@ START = """Where to start:
 
 
 def main(argv: list[str] | None = None) -> int:
+    with escaping():
+        return _run(argv)
+
+
+def _run(argv: list[str] | None) -> int:
     from .dbt import DbtError
     from .osi import OsiError
     try:
@@ -100,6 +108,13 @@ def main(argv: list[str] | None = None) -> int:
     except (ModelError, QueryError, OsiError, DbtError) as e:
         print(f"{'model' if isinstance(e, ModelError) else 'document' if isinstance(e, OsiError) else 'manifest' if isinstance(e, DbtError) else 'request'} error: {e}", file=sys.stderr)
         return 2
+    except OSError as e:
+        if e.filename is None:
+            raise
+        file = Path(e.filename)                                 # a mistyped path of a model, a profile, a file of requests: one line, as for a database
+        why = "it is a folder" if file.is_dir() else "the file does not exist" if isinstance(e, FileNotFoundError) else e.strerror
+        print(f'Cannot open file "{file.absolute()}": {why}', file=sys.stderr)
+        return 2
     except Exception as e:
         if type(e).__name__ != "IOException" or not type(e).__module__.startswith(("duckdb", "_duckdb")):
             raise
@@ -107,6 +122,10 @@ def main(argv: list[str] | None = None) -> int:
         if "a database file with version number" in said:
             import duckdb
             said += f" It was written by a newer DuckDB than the one installed ({duckdb.__version__}): upgrade the package, or write the file again with this one"
+        elif (held := HELD.search(str(e))) is not None:         # the system's own words are in its language, garbled on some
+            who = f" ({PureWindowsPath(held['who']).name}, PID {held['pid']})" if held["pid"] else ""
+            said = (f"{said.split(': ')[0]}: {held['file']} is open in another process{who}: close it there (a notebook, a database client, a script still running) "
+                    "or give the path of a copy; several processes open one DuckDB file only when all of them only read it")
         print(said, file=sys.stderr)
         return 2
 
@@ -119,8 +138,7 @@ def _demo(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     try:
         if a.write is None:
-            code = sys.stdout.encoding or "utf-8"                # an old Windows console has no dash for an empty value
-            sys.stdout.write(demo.text().encode(code, "replace").decode(code))
+            sys.stdout.write(demo.text(sys.stdout))
             return 0
         model, data, script = demo.write(Path(a.write))
     except (FileExistsError, RuntimeError) as e:          # a file in the way; DuckDB not installed
@@ -490,7 +508,7 @@ def _drill(engine: Engine, a: argparse.Namespace) -> int:
             raise QueryError("difference-sql needs --sql, a file holding the query from outside")
         from pathlib import Path
         result = engine.difference_sql(Path(a.sql).read_text(encoding="utf-8"), a.request, dialect=a.dialect or "duckdb")
-        print(result.text(max_rows=None))
+        result.show(max_rows=None)
         return 0
     if not isinstance(a.request, dict):
         raise QueryError(f"{a.command} needs --request, the request as JSON")
@@ -522,7 +540,7 @@ def _drill(engine: Engine, a: argparse.Namespace) -> int:
             result = engine.mix_rate(a.request, a.dimension.split(",") if "," in a.dimension else a.dimension, _shift_arg(a.shift), a.volume)
         else:
             result = engine.change_by(a.request, a.dimension, _shift_arg(a.shift), a.limit or 10)
-    print(result.text(max_rows=None))
+    result.show(max_rows=None)
     return 0
 
 
@@ -564,7 +582,7 @@ def _features(engine: Engine, a: argparse.Namespace) -> int:
         snapshots = engine.lake_snapshots(a.lake, dates) if a.lake else a.snapshots
         result = engine.features(a.request, dates, snapshots)
     if a.out is None:
-        print(result.text(max_rows=None))
+        result.show(max_rows=None)
         return 0
     (result.to_xlsx if a.out.lower().endswith(".xlsx") else result.to_parquet)(a.out)
     print(f"{a.out}: {len(result)} rows", *(f"  note: {n}" for n in result.notes), sep="\n")

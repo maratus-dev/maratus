@@ -30,10 +30,10 @@ FROM orders o JOIN ad_spend a USING (day) GROUP BY 1 ORDER BY 1""",
          "order. The engine counts orders and costs apart and puts the results side by side."),
     Trap("Is a customer worth less than before? Revenue in the first 30 days, by the month they came.", """
 SELECT date_trunc('month', c.first_order) AS cohort_month,
-       sum(o.amount) / count(DISTINCT c.customer_id) AS arpu_30_days
+       sum(o.amount) / count(DISTINCT c.customer_id) AS spend_in_30_days
 FROM customers c JOIN orders o ON o.customer_id = c.customer_id AND o.day < c.first_order + 30
 GROUP BY 1 ORDER BY 1""",
-         {"measures": ["new_customers", "arpu@D30"], "by": ["cohort_month"]},
+         {"measures": ["new_customers", "spend_per_customer@D30"], "by": ["cohort_month"]},
          "Nobody who came in March has lived 30 days by 29 March, so March did not fall, it is not known yet: the engine leaves it empty and says so in a note."),
     Trap("What is our average order?", """
 SELECT avg(average_order) AS average_order
@@ -65,8 +65,14 @@ def asked(trap: Trap) -> dict[str, Any]:
     return {**trap.request, "as_of": AS_OF}
 
 
-def text() -> str:
-    """The five traps, for a terminal."""
+def _request(asked: dict[str, Any]) -> str:
+    """The request as JSON, its day on a line of its own where one line would run out of a terminal."""
+    line = json.dumps(asked)
+    return line if len(line) <= WIDTH - 4 else line.replace(', "as_of"', ',\n "as_of"')
+
+
+def text(stream: Any = None) -> str:
+    """The five traps, for a terminal; the tables as `stream` can write them."""
     from ..engine import Engine
     from ..engine.core import _duckdb
     from ..result import Result
@@ -79,8 +85,8 @@ def text() -> str:
         cur = con.execute(trap.sql)
         first = Result(tuple(d[0] for d in cur.description), tuple(tuple(_day(v) for v in r) for r in cur.fetchall()), (), trap.sql)
         answer = engine.run(asked(trap))
-        out += ["", "-" * WIDTH, *_wrapped(f"{n}. {trap.question}"), "", "The SQL one writes first:", *_indented(trap.sql.strip()), "", *_indented(first.text()),
-                "", "The request:", f"    {json.dumps(asked(trap))}", "", *_indented(answer.text().split("\nnote: ")[0]), "", *_wrapped(f"Why: {trap.why}")]
+        out += ["", "-" * WIDTH, *_wrapped(f"{n}. {trap.question}"), "", "The SQL one writes first:", *_indented(trap.sql.strip()), "", *_indented(first.text_for(stream)),
+                "", "The request:", *_indented(_request(asked(trap))), "", *_indented(answer.text_for(stream).split("\nnote: ")[0]), "", *_wrapped(f"Why: {trap.why}")]
     con.close()
     return "\n".join([*out, "", "-" * WIDTH, *NEXT]) + "\n"
 
@@ -96,10 +102,10 @@ from maratus import Engine
 
 here = Path(__file__).parent
 engine = Engine.from_file(here / "model.yaml", con=str(here / "shop.duckdb"))
-request = {"measures": ["revenue", "aov", "arpu@D30"], "by": ["country"], "totals": True, "as_of": "2026-03-29"}
+request = {"measures": ["revenue", "aov", "spend_per_customer@D30"], "by": ["country"], "totals": True, "as_of": "2026-03-29"}
 engine.show(request)
 print()
-print(engine.explain("arpu@D30"))        # what a name counts
+print(engine.explain("spend_per_customer@D30"))        # what a name counts
 # print(engine.sql(request))             # the one statement behind the answer
 # print(engine.rows(request, {"country": "CH"}, "revenue"))      # the orders behind a number
 '''

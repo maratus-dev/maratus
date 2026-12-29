@@ -12,6 +12,7 @@ import yaml
 
 from ..formula import dimensions_of, reads_as_of
 from .ahead import check_ahead
+from .blank import read_yaml
 from .checks import _check_drill, _check_nested, _check_volume, _measure_dimension, _min_group, _words, check_formulas
 from .choices import choices, unnamed
 from .counters import falls
@@ -243,7 +244,7 @@ def load_text(text: str) -> Model:
 def _read(text: str, file: str | Path | None) -> Model:
     path = "<text>" if file is None else file
     try:
-        raw = yaml.safe_load(text)
+        raw = read_yaml(text)
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         raise _at(ModelError(f"not valid YAML: {getattr(e, 'problem', None) or e}"), path, mark.line + 1 if mark else None) from e

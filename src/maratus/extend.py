@@ -29,6 +29,7 @@ from sqlglot.errors import ParseError, TokenError
 from .expressions import parsed
 from .formula import READ, FormulaError, fill, fill_tables, placeholders
 from .model import ModelError, _at, _line
+from .model.blank import read_yaml
 from .model.joined import ALONE
 from .model.neighbours import ORDER
 from .model.objects import HIERARCHY_COLUMNS, TableQuery
@@ -118,7 +119,7 @@ def resolve(raw: Any, path: Path | None = None, text: str | None = None, seen: t
                 raise ModelError(f"extends: {name} extends this file again ({chain})")
             btext = file.read_text(encoding="utf-8")
             try:
-                braw = yaml.safe_load(btext)
+                braw = read_yaml(btext)
             except yaml.YAMLError as e:
                 raise ModelError(f"extends: {name}: {file} is not valid YAML: {getattr(e, 'problem', None) or e}") from e
             if not isinstance(braw, dict):

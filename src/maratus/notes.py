@@ -16,7 +16,7 @@ NoteCode = Literal["NO_LINK", "NO_ROWS", "GUARD", "GUARD_OFF", "NOT_TRIMMED", "T
     "ROWS_CUT", "APPROXIMATE", "CANDIDATES", "CHANGE_NOT_ADDITIVE", "CHANGE_COMPARED", "COMPARE_SAME", "WATERMARK", "NOT_RANKED", "PARTLY_LIVED",
     "SERIES_CUT", "FORECAST", "FORECAST_FACTORS", "FORECAST_METHOD", "FORECAST_SEASON", "BACKTEST", "ANOMALY", "PROJECTED", "SAMPLED", "NOT_ESTIMATED", "PADDED", "YOUNG_COHORTS", "NOISE", "SURVEY_INTERVALS", "SURVEY_NO_REPLICATES",
     "WITHIN_NOISE", "INTERVAL_CLIPPED", "INTERVAL_FEW_ENTITIES", "INTERVAL_FEW_ALONE", "INTERVAL_TIED_THRESHOLD", "DEFINED", "WINDOW_SO_FAR", "UNUSED_NAME", "SPINE", "SPINE_LEFT_OUT", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "KEY_REPEATED", "KEY_READ_ONCE", "KEY_ROWS_DIFFER",
-    "KEYS_NOT_CHECKED", "DATA_ENDS", "DATA_GAP", "ROWS_WITHOUT_DATE", "ROWS_WITHOUT_ENTITY", "OTHER_ENTITY", "PROFILE_NOT_CHECKED", "ORPHAN_ROWS", "UNITS_MIXED", "SNAPSHOT_SUMMED",
+    "KEYS_NOT_CHECKED", "DATA_ENDS", "DATA_GAP", "ROWS_WITHOUT_DATE", "ROWS_WITHOUT_ENTITY", "OTHER_ENTITY", "ENTITY_NOT_DECLARED", "PROFILE_NOT_CHECKED", "ORPHAN_ROWS", "UNITS_MIXED", "SNAPSHOT_SUMMED",
     "VERSIONS", "VERSION_NOT_KEPT", "VERSION_ROWS", "VERSION_ALONE", "STORED_TOTALS", "TOTALS_LIKELY", "COUNTER_FELL",
     "SAME_ENTITIES", "SAME_ENTITIES_LEFT_OUT", "SAME_ENTITIES_PARTLY", "KNOWN_AS_OF", "REVISION", "REVISION_NOT_ADDITIVE", "EXPERIMENT", "EXPERIMENT_ENDED", "SAMPLE_RATIO",
     "SAMPLE_RATIO_MISMATCH", "VARIANTS_MIXED", "UNITS_UNKNOWN", "CUPED", "EXPOSURE_DAY", "PEEKING", "SEQUENTIAL", "FDR", "REGRESSION_TO_MEAN",
@@ -232,6 +232,8 @@ CODES: dict[NoteCode, str] = {
                            "an entity (by the data profile): no such count holds them",
     "OTHER_ENTITY": "the request picks one of the model's `entities`: which names of the answer are values of each of them and not of the "
                     "model's `entity`, and which facts name none of them",
+    "ENTITY_NOT_DECLARED": "a fact that declares no entity is counted in a cohort or a life window by its rows' own dates, though its table has a column that names "
+                           "the entity: likely a forgotten `entity` in the model (`entity: null` says it is meant)",
     "PROFILE_NOT_CHECKED": "the data profile did not read a fact the answer reads (its budget spent, profile_seconds=0): whether the "
                            "period runs past its data, or rows without a date or an entity are left out, is not known",
     "ORPHAN_ROWS": "rows the answer reads have a key that finds no row of the table joined by it (dbt's relationships): every value "

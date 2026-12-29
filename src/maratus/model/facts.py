@@ -289,6 +289,7 @@ class Fact:
     stored_totals: tuple[StoredTotal, ...] = ()     # the rows of its table that are totals of the others, never added up with them (model/total_rows.py)
     needs_one: tuple[str, ...] = ()                 # columns whose values are rows of different kinds: a measure reads one value of each
     survey: tuple[Survey, ...] = ()                 # a survey's: the weights of its rows, each with its replicate weights (model/survey.py)
+    nobodys: bool = False                           # `entity: null` is written: its rows are no entity's on purpose (undeclared.py)
 
     @property
     def sequence(self) -> tuple[str, ...]:

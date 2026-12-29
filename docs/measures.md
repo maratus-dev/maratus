@@ -141,6 +141,27 @@ An order with no rate in force (a currency without rates, a day before the first
 and is empty where no order has a rate, never 0, with the note `NOT_IN_FORCE`. Why, and how others do it:
 [docs/design/values-through-dimensions.md](design/values-through-dimensions.md).
 
+**A dated price list.** The same for prices that change: `valid_from` is the day a plan's price starts, and it holds
+until the plan's next one. The subscriptions and the price list both have a column `plan` and neither is a table of the
+plans, so the model makes one from the price list, and both join it:
+
+```yaml
+tables:
+  plans: {key: plan, sql: "SELECT DISTINCT plan FROM {price_list}"}
+facts:
+  subscriptions: {table: subscriptions, date: paid_on, joins: {plans: plan}}
+  prices: {table: price_list, from: valid_from, until_next: plan, joins: {plans: plan}}
+dimensions:
+  plan: {table: plans}
+  list_price: {fact: prices, expr: price, per: plan}                        # the price of the row's plan on its day
+measures:
+  list_value: {fact: subscriptions, agg: sum, expr: "seats * {list_price}"}
+```
+
+With `basic` at 10 from 1 January and at 12 from 1 February, two seats paid on 10 January are 20 and one paid on
+10 February is 12. A plan the price list does not have is in the empty group of `plan`, with a note. A table of the
+plans that the database already has takes the place of `sql`: `plans: {key: plan}`.
+
 **The reporting currency chosen by a request.** A parameter of the model is a value a request chooses, not a column
 (Looker's `parameter`, SQLBI's report-currency slicer): one value in `filters`, the default when absent. A dimension of
 a state reads it as its `per`: the rate of the report currency in force at each row's time, the same for every row,

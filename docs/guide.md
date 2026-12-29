@@ -19,7 +19,7 @@ writes first, its wrong number and the reason. `demo --write DIR` leaves that sh
 ## 2. The data
 
 `examples/shop/data.sql` makes a small synthetic shop. It has 5,000 orders of 400 customers from January to May 2026,
-and some customers spend forty times more than the others. Put it into a DuckDB file:
+and some customers spend forty times more than the others. Installed with `pip` and without the repository? Save [that file](../examples/shop/data.sql) under the same path in your folder first. Put it into a DuckDB file:
 
 ```python
 import duckdb

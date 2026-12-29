@@ -4,7 +4,8 @@ Loading a model checks it against itself; this checks it against a database. Pro
 fail: a table that cannot be read, a column the model reads that is not there, an expression the database cannot bind,
 a key that repeats (every fact row joined to it would be counted more than once). Notes are facts about the data the
 answers depend on: fact rows whose key has no row in the joined table form the empty group of its dimensions, rows
-of an unknown entity belong to no cohort, rows without an entity are ranked by no trim (how many), a row of intervals that ends before it starts holds on no day, and rows of a
+of an unknown entity belong to no cohort, rows without an entity are ranked by no trim (how many), a fact
+that declares no entity though its table has a column that names it is counted by its rows' own dates (undeclared.py), a row of intervals that ends before it starts holds on no day, and rows of a
 `until_next` key that start at the same moment hold in an order the data does not give. A hint is a note too: a distinct
 count of a state whose value never has two rows in force at once is the same number as a count, which is faster.
 With rollups, the notes also say which rollups the saved requests and controls read, and why the others are not read.
@@ -32,6 +33,7 @@ from .request import Compiled, RollupUse
 from .row_order import neighbours_t, order_t
 from .sqltree import duckdb_text
 from .totals_likely import candidates, judged, likely_sql, unmatched_sql
+from .undeclared import undeclared
 from .version_rows import several_said, several_sql
 
 
@@ -141,6 +143,8 @@ def check_model(model: Model, rows: Callable[[str], list[Any]], rel: Callable[[s
             if kept.default == "total" and f.table in readable and (f.table, kept.column) not in missing and (days := number(unmatched_sql(f, rel(f.table), kept))):
                 notes.append(f"fact {f.name}: stored_totals: {kept.column}: " + (f"{days:,} {'day has' if days == 1 else 'days have'} rows and no" if f.date else "there is no")
                              + f" row of '{kept.values[0]}': a measure that does not name {kept.column} reads nothing there; default: parts adds the others up")
+        if f.table in readable and (likely := undeclared(model, f, lambda c, t=f.table: error(f"SELECT {t}.{c} FROM {rel(t)} AS {t} WHERE 1 = 0") is None)):      # type: ignore[misc]
+            notes.append(likely)
         if f.entity and ent and f.table != ent.table:
             orphans(f.table, f.entity, ent.table, f"fact {f.name}")
         readable_entity = f.entity and ent and f.table != ent.table and f.table in readable and (f.table, f.entity) not in missing

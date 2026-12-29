@@ -21,8 +21,13 @@ share of a total, sums over tables of different grain.
   </picture>
 </p>
 
+**Why not dbt or Cube?** If they answer your questions, stay with them: they run on the cloud warehouses, serve many tools
+and have years of use behind them. maratus is for questions about a customer's life. In dbt and in Cube the day of life, and whether a
+customer has lived those 30 days at all, is SQL you write into every measure; here it is `@D30`.
+[One report written in all three](bench/compare/README.md).
+
 Status: early. The interface will still change. DuckDB is the first database and the best tested;
-[the others](docs/databases.md) are compared with it row by row.
+[the others](docs/databases.md) are compared with it row by row, on one recent version each, before a release and not at every change.
 
 ## Install
 

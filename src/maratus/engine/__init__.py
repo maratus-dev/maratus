@@ -39,6 +39,6 @@ class Engine(Differences, Fits, Tables, Checks, About):
     never read again behind the caller's back: data loaded again, a new engine or a new profile. An answer that joins
     a table whose key repeats reads it one row per key (KEY_READ_ONCE, one_row.py); one whose key was not checked (no profile, or its budget
     spent) KEYS_NOT_CHECKED (repeated.py); DATA_ENDS, ROWS_WITHOUT_DATE, ROWS_WITHOUT_ENTITY and PROFILE_NOT_CHECKED
-    come from the facts it reads (profile_notes.py), FILTER_MATCHED_NOTHING from a dimension's values where the
+    come from the facts it reads (profile_notes.py), ENTITY_NOT_DECLARED from its catalog (undeclared.py), FILTER_MATCHED_NOTHING from a dimension's values where the
     profile has them (no probe in the statement for those).
     """

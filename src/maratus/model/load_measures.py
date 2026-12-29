@@ -36,7 +36,10 @@ def _measure(name: str, v: Any, facts: dict[str, Fact], dimensions: dict[str, Di
     if "of" in v or "per" in v:
         return _nested(name, v, dimensions)
     if agg is None:
-        if fact is not None or not v.get("expr"):
+        if fact is not None:
+            raise ModelError(f"measure {name}: `agg` is missing: a measure of a fact says how the values of its rows are put together, e.g. `agg: sum` ({', '.join(AGGS)}); "
+                             "a formula over other measures takes `expr` without `fact`")
+        if not v.get("expr"):
             raise ModelError(f"measure {name}: a derived measure needs `expr` and no `fact`")
     else:
         if known_agg(agg, AGGS) is None:
