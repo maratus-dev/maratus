@@ -40,6 +40,7 @@ class Functions:
     """One database's functions, in its own SQL; one that is missing is written as sqlglot writes it."""
     name: Literal["postgres", "pg_duckdb", "clickhouse", "mssql", "trino", "oracle"]
     texts: Mapping[Of, str]
+    asks_valid: bool = True         # PostgreSQL 16 and later say whether a text is a value of a type (pg_input_is_valid); before, its form does (_tried_postgres)
 
 
 def functions_written(tree: exp.Expr, table: Functions, write: str | type[_Dialect]) -> exp.Expr:
@@ -147,7 +148,7 @@ class _Writer:
             case exp.TryCast() if self.table.name == "clickhouse" and (text := _tried_clickhouse(n.to)) is not None:
                 return self.text(text, x=n.this)
             case exp.TryCast() if self.table.name in ("postgres", "pg_duckdb"):
-                return _tried_postgres(self.inside(n.this), n.to, self.table.name == "pg_duckdb") or n
+                return _tried_postgres(self.inside(n.this), n.to, self.table.name == "pg_duckdb", self.table.asks_valid) or n
             case exp.IntDiv():
                 return self.divided(n)
             case exp.Lower():
@@ -494,14 +495,24 @@ TRUE_FALSE = "('true', 't', 'yes', 'y', '1')", "('false', 'f', 'no', 'n', '0')"
 MOST = {exp.DType.TINYINT: 128, exp.DType.SMALLINT: 32768, exp.DType.INT: 2147483648, exp.DType.BIGINT: 9223372036854775808}
 
 
-def _tried_postgres(x: exp.Expr, to: exp.DataType, duck: bool) -> exp.Expr | None:
-    """TRY_CAST in PostgreSQL, which has none: the cast where the text is a value of the type (pg_input_is_valid; for pg_duckdb by its form)."""
+# the texts PostgreSQL before 16 casts without stopping, whole: a number; a day of the calendar, 29 February in a leap year only, with or without a time
+A_NUMBER = r"^\s*([+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)(e[+-]?[0-9]{1,3})?|nan|[+-]?inf(inity)?)\s*$"
+_LEAP = "([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)[-/]0?2[-/]29"
+_A_DAY = ("(?!0000)(?![0-9]+-[0-9]+/)(?![0-9]+/[0-9]+-)([0-9]{4}[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|1[0-9]|2[0-8])|[0-9]{4}[-/](0?[13-9]|1[0-2])[-/](29|30)|"
+          "[0-9]{4}[-/](0?[13578]|1[02])[-/]31|" + _LEAP + ")")
+A_TIME = r"^\s*" + _A_DAY + r"([ t]([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]*)?)?\s*(z|utc|[+-](0?[0-9]|1[0-4])(:?[0-5][0-9])?)?)?\s*$"
+
+
+def _tried_postgres(x: exp.Expr, to: exp.DataType, duck: bool, asks_valid: bool = True) -> exp.Expr | None:
+    """TRY_CAST in PostgreSQL, which has none: the cast where the text is a value of the type (pg_input_is_valid; for pg_duckdb and before PostgreSQL 16 by its form)."""
     text = exp.cast(x, sql_type("VARCHAR"))
 
     def like(form: str) -> exp.Expr:
         return exp.RegexpILike(this=text.copy(), expression=exp.Literal.string(form))
 
     def valid(kind: str, form: str) -> exp.Expr:
+        if not duck and not asks_valid:
+            return like(A_NUMBER if kind == "numeric" else A_TIME)
         return like(form) if duck else _call("PG_INPUT_IS_VALID", text.copy(), exp.Literal.string(kind))
     number = valid("numeric", r"^ *[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)(e[+-]?[0-9]+)? *$")
     if (most := MOST.get(to.this)) is not None:
@@ -514,7 +525,16 @@ def _tried_postgres(x: exp.Expr, to: exp.DataType, duck: bool) -> exp.Expr | Non
         return exp.Case(ifs=[exp.If(this=exp.In(this=low.copy(), expressions=[exp.Literal.string(w) for w in re.findall(r"'(\w+)'", words)]), true=exp.Boolean(this=yes))
                              for words, yes in zip(TRUE_FALSE, (True, False), strict=True)])
     day = "^ *[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?"
-    if to.is_type(*exp.DataType.REAL_TYPES):
+    fits: exp.Expr
+    if to.is_type(exp.DType.DECIMAL) and to.expressions and not duck:           # DECIMAL(18, 2) holds numbers under 10^16, and no infinity: past them the cast stops
+        digits, places = [int(e.name) for e in to.expressions] if len(to.expressions) == 2 else (int(to.expressions[0].name), 0)
+        if asks_valid:
+            fits = exp.And(this=valid(f"numeric({digits},{places})", ""), expression=exp.Not(this=like("nan")))        # a NaN fits the type, and would be the sum of its column
+        else:
+            size = _call("ABS", exp.Round(this=exp.cast(x.copy(), sql_type("DECIMAL")), decimals=exp.Literal.number(places)))
+            held = exp.Case(ifs=[exp.If(this=exp.LT(this=size, expression=exp.Literal.number("1" + "0" * (digits - places))), true=exp.cast(x.copy(), to.copy()))])
+            return exp.Case(ifs=[exp.If(this=number, true=held)])
+    elif to.is_type(*exp.DataType.REAL_TYPES):
         fits = number
     elif to.is_type(exp.DType.DATE):
         fits = valid("date", day)

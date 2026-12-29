@@ -160,7 +160,8 @@ class _Facts(_Core):
         lo, hi = period or (None, None)
         if i.window:    # a window ends on a row's last day, not after the period or as_of, and reaches back from it
             hi = self.cap_day(i) if self.ahead(i) else min(hi or self.as_of, self.as_of)     # dated ahead: the end of `period`
-            lo = self._reach_back(i, lo and self.first_end(i, lo, hi))   # the earliest last day of a row: as_of may come before the period
+            # the earliest last day of a row: as_of may come before the period, and under a shift ahead the last day known is moved back too
+            lo = self._reach_back(i, lo and self.first_end(i, lo, min(hi, self.window_cap(i))))
         if cohort:    # an entity's rows are on or after its anchor; a fact without one is cut by its own date
             lo = max(lo or cohort[0], cohort[0])
             hi = hi if entity else min(hi or cohort[1], cohort[1])

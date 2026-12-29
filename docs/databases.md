@@ -102,7 +102,13 @@ Yours to know or set:
 
 Tested on PostgreSQL 19: the rows of hundreds of requests are compared with DuckDB's, also on tables of `NUMERIC`,
 `SMALLINT`, enum, `CHAR(3)`, `VARCHAR(80)`, `TIMESTAMP(0)` and `TIMESTAMPTZ` columns, and the answers to the 241 questions of analysts over twelve
-public datasets. PostgreSQL 16 or later for `try_cast` in a model's SQL (`pg_input_is_valid`).
+public datasets. 
+PostgreSQL 14, 15, 16, 17 and 18 too (29 December 2026): on each the 241 questions and the rows of 890 requests give DuckDB's answers. Before 16 the server cannot say whether a text is a
+number or a day, so `try_cast` in a model goes by the form of the text there, the days of the calendar included; a hexadecimal number (`0x1F`) is none then. The engine reads the version
+from the connection (psycopg); for a statement compiled without one, `dialect("postgres").of_version("15")`.
+
+- For a second or so after a load an answer may say that the keys were not checked (`KEYS_NOT_CHECKED`): PostgreSQL tells of the rows written with that delay, and the engine takes the table
+  for one loaded again. The numbers are the same.
 
 ### pg_duckdb
 
@@ -178,6 +184,16 @@ reads otherwise:
 Tested on ClickHouse 26.11: the rows of hundreds of requests are compared with DuckDB's, over columns with and without
 `Nullable` and over `UInt32`, `UInt64`, `LowCardinality`, `Enum8`, `FixedString`, `Date`, `DateTime` with and without a
 zone, on a server in UTC+1 and in sessions in Los Angeles and Tokyo; so are the 241 questions of analysts over twelve public datasets.
+
+Older ClickHouse (29 December 2026), each statement given 2 GB:
+
+| version | the 241 questions | the rows of 890 requests |
+|---|---|---|
+| 26.8 (LTS) | 240 as DuckDB; one needs more memory | 888; the rest of the statements of that run needed more memory |
+| 26.3 (LTS) | 236 as DuckDB; five need more memory (2 to 7 GB) | not finished: the heaviest statements took all the memory of a server of 6 GB |
+| 25.8 (LTS) | most, but not supported | it has no `LEFT JOIN` on a condition over both tables, nor `IS NOT DISTINCT FROM` outside a join |
+
+No answer that came back differed. Take 26.8 or later; on 26.3 give a large request memory.
 
 ### SQL Server
 

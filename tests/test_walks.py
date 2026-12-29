@@ -73,6 +73,8 @@ KEYS = "SELECT r.v FROM r CROSS JOIN (SELECT DISTINCT g.k1 AS k1 FROM g) AS w"
 NAMED = "SELECT max(q) AS q, sum(s - q) AS d, CAST(w AS DECIMAL(10, 2)), least(n, w / 2) FROM k WHERE u < DATE '2026-03-31' AND u >= CAST(w AS DATE)"      # an alias named as a column beside it; a time beside days; a decimal; a number beside a double
 BELOW = "SELECT -0.25 AS v FROM p WHERE k IN (1, 2)"
 SAMPLE = "SELECT count(*) FROM p AS r TABLESAMPLE (9 ROWS)"
+OLDER = """SELECT r.k0 AS k0, concat('u', r.k0) AS u, r.k0 IN (1, r.k1) AS i, count(*) AS c FROM (SELECT x.a AS k0, x.b AS k1, sum(1) OVER (ORDER BY x.a) AS __p
+FROM x JOIN (SELECT 1 * a.n + 10 * b.n AS n FROM d AS a CROSS JOIN d AS b) AS n ON x.__probe_j = n.__probe_j) AS r GROUP BY GROUPING SETS ((r.k0, r.k1), ())"""     # what ClickHouse's older versions need
 UNSEEN = {"_cases_joined", "_edges_as_windows", "_marks_joined", "_sample_joined"}      # joins of whole statements: the test below
 
 
@@ -82,7 +84,7 @@ def test_a_rule_leaves_a_node_of_another_kind_as_it_is() -> None:
     days = "SELECT b.k, n.n FROM __n n CROSS JOIN (SELECT k, e FROM p) AS b WHERE n.n <= b.e"
     zoo = [sqlglot.parse_one(x, read="duckdb") for x in (ZOO, days, "SELECT s.n FROM __oracle_sequence(3) AS s(n)", "SELECT 1 AS x FROM p LEFT JOIN n ON p.__probe_j = n.__probe_j",
                                                      "SELECT t.*, f.v AS v, t.a // t.b AS w FROM t LEFT JOIN (SELECT o.k AS k, count(*) AS v FROM o GROUP BY o.k) AS f ON f.k = t.k", "SELECT 1 AS n UNION ALL SELECT CAST(NULL AS DOUBLE) AS n",
-                                                     "SELECT (SELECT x FROM k WHERE 1 = 0) AS e, __wall(d) AS w, coalesce(ts, CAST(d AS TIMESTAMP)) AS c FROM k WHERE ts > TIMESTAMP '2026-03-01 09:00:00'", TOP, KEYS, NAMED, BELOW, SAMPLE)]
+                                                     "SELECT (SELECT x FROM k WHERE 1 = 0) AS e, __wall(d) AS w, coalesce(ts, CAST(d AS TIMESTAMP)) AS c FROM k WHERE ts > TIMESTAMP '2026-03-01 09:00:00'", TOP, KEYS, NAMED, BELOW, SAMPLE, OLDER)]
     for d in dialects:
         dialect(d)                      # every dialect's rules are marked when its module is read
     changed = set()

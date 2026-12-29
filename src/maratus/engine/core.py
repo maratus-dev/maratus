@@ -77,6 +77,8 @@ class EngineCore:
                 raise ModelError(f"DuckDB {version.removeprefix('v')} is not supported, take 1.5 or later: a UNION beside a recursive CTE keeps repeated rows there, "
                                  "and a forecast then has some of its rows twice")
             self.dialect = self.dialect.of_version(version)
+        elif self.dialect.name == "postgres" and self.con is not None:
+            self.dialect = self.dialect.of_version(_postgres_version(self.con))
         self.rollups, self.cache, self.check_keys = rollups, cache, check_keys
         if profile is None and check_keys and transaction_of(self.con) == ABORTED:
             _warn("the transaction of the connection is aborted (a statement before the engine failed in it): neither the model nor the data was checked. "
@@ -297,6 +299,12 @@ class EngineCore:
         if (derived := relation(self.model, t, self._rel, self.dialect, self.tables)) is not None:
             return derived
         return physical_relation(self.model, t, self.tables)
+
+
+def _postgres_version(con: Any) -> str | None:
+    """The version of the server, as psycopg (3 and 2) read it when it connected; None: a driver that does not tell, taken for the newest."""
+    number = getattr(getattr(con, "info", None), "server_version", None) or getattr(con, "server_version", None)
+    return str(number // 10_000) if isinstance(number, int) else None
 
 
 def _duckdb_version(con: Any) -> str | None:
