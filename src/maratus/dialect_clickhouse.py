@@ -25,7 +25,7 @@ from .dialect_parts_tables import CLICKHOUSE as CLICKHOUSE_PARTS
 from .dialect_sketches import CLICKHOUSE, SUMMARY
 from .dialect_trees import INSTANT, SqlType
 from .model import Unit
-from .sqltree import Piece
+from .sqltree import Piece, sql_type
 from .walks import find, on, rewritten
 
 
@@ -158,7 +158,7 @@ class ClickHouse(DuckDB):
         tree = rewritten(tree, _names_apart)
         # numbers last: a NULL that arithmetic reads is a column first (_ch_null_operand looks at its parent)
         tree = unique_tables(unique_ctes(rewritten(tree, table_sample)))
-        for rule in (empty_as_the_others, empty_of_a_column, _prefix, *CLOCK_RULES, _named_columns, _columns_not_aliases, _empty_over_nothing, _window_funnel, _ch_null_operand, doubles_together, rounded_decimals, _float_division, _wide_sums):
+        for rule in (_in_of_columns, _texts_of_a_concat, _signed_numbers, _joined_on_one, _signed_places, _keys_that_can_be_empty, empty_as_the_others, empty_of_a_column, _prefix, *CLOCK_RULES, _named_columns, _columns_not_aliases, _empty_over_nothing, _window_funnel, _ch_null_operand, doubles_together, rounded_decimals, _float_division, _wide_sums):
             tree = rewritten(tree, rule)
         return tree
 
@@ -325,6 +325,67 @@ def _ch_null_operand(node: exp.Expr) -> exp.Expr:
     if isinstance(parent, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.Neg, exp.Nullif)):
         # an empty number is of the smallest number's type (empty_t): `count - NULL` is then a whole number, as in the rows it stands under
         return exp.Anonymous(this="materialize", expressions=[exp.cast(exp.Null(), exp.DataType(this=SMALLEST)) if node.to.is_type(exp.DType.DOUBLE) else node.copy()])
+    return node
+
+
+@on(exp.In)
+def _in_of_columns(node: exp.Expr) -> exp.Expr:
+    """`x IN (1, y)` as `x = 1 OR x = y`: ClickHouse before 26 takes a list of constants only (code 1; a model's own SQL writes such a list)."""
+    if not isinstance(node, exp.In) or not any(find(e, exp.Column) for e in node.expressions):
+        return node
+    return exp.paren(exp.or_(*(exp.EQ(this=node.this.copy(), expression=e.copy()) for e in node.expressions), copy=False), copy=False)
+
+
+@on(exp.Select)
+def _signed_numbers(node: exp.Expr) -> exp.Expr:
+    """The numbers 0 .. 99,999 made of digits crossed (builder/sql.py, count_to_t) as an INTEGER: 0 is a UInt8 and the sum a UInt64, which before 26.9 joins no signed
+    number (code 386)."""
+    if isinstance(node, exp.Select) and len(node.expressions) == 1 and isinstance(made := node.expressions[0], exp.Alias) and made.alias == "n" and isinstance(made.this, (exp.Add, exp.Mul)):
+        read = list(made.this.find_all(exp.Column))
+        if read and all(c.name == "n" for c in read):
+            made.set("this", exp.cast(made.this, sql_type("INTEGER")))
+    return node
+
+
+@on(exp.Join)
+def _joined_on_one(node: exp.Expr) -> exp.Expr:
+    """A probe's join on the constant both sides have (`p.__probe_j = n.__probe_j`, probe.py) as ON TRUE: 26.8 finds no key in an equality of two constants (code 403)."""
+    if isinstance(node, exp.Join) and isinstance(held := node.args.get("on"), exp.EQ) and all(isinstance(x, exp.Column) and x.name == "__probe_j" for x in (held.this, held.expression)):
+        node.set("on", exp.true())
+    return node
+
+
+@on(exp.Alias)
+def _signed_places(node: exp.Expr) -> exp.Expr:
+    """The place of a row among its peers (`__p`, peers.py) as a signed number: a running sum of ones is a UInt64, and it is joined to a place counted from another."""
+    if isinstance(node, exp.Alias) and node.alias == "__p" and isinstance(node.this, exp.Window):
+        node.set("this", exp.cast(node.this, sql_type("BIGINT")))
+    return node
+
+
+@on(exp.Select)
+def _keys_that_can_be_empty(node: exp.Expr) -> exp.Expr:
+    """The keys of GROUPING SETS read from a subquery that makes each Nullable: before 26.8 `group_by_use_nulls` left a key that cannot hold NULL at its type's
+    default in the total row ('' for no department), or GROUPING() did not find it (code 36)."""
+    group, source = node.args.get("group"), node.args.get("from_")
+    if not isinstance(node, exp.Select) or group is None or not find(group, exp.GroupingSets) or source is None or node.args.get("joins") or not isinstance(source.this, (exp.Table, exp.Subquery)):
+        return node
+    name = source.this.alias_or_name
+    keys = {c.name: c for c in group.find_all(exp.Column) if c.table in ("", name)}
+    if not keys or not name:
+        return node
+    empty = [exp.alias_(exp.Anonymous(this="toNullable", expressions=[exp.column(c.this.copy())]), c.this.copy()) for c in keys.values()]
+    inner = exp.select(exp.Star(replace=empty)).from_(source.this.copy(), copy=False)
+    source.set("this", exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(name))))
+    return node
+
+
+@on(exp.Concat)
+def _texts_of_a_concat(node: exp.Expr) -> exp.Expr:
+    """The parts of a concat as texts: an empty one is written coalesce(x, ''), and ClickHouse before 26 has no common type of a number and a text (code 386)."""
+    if not isinstance(node, exp.Concat):
+        return node
+    node.set("expressions", [exp.cast(e, sql_type("VARCHAR")) if isinstance(e.unnest(), exp.Column) else e for e in node.expressions])
     return node
 
 

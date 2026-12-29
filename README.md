@@ -27,7 +27,7 @@ customer has lived those 30 days at all, is SQL you write into every measure; he
 [One report written in all three](bench/compare/README.md).
 
 Status: early. The interface will still change. DuckDB is the first database and the best tested;
-[the others](docs/databases.md) are compared with it row by row, on one recent version each, before a release and not at every change.
+[the others](docs/databases.md) are compared with it row by row, on the versions named there, before a release and not at every change.
 
 ## Install
 

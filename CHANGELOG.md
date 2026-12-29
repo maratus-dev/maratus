@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0 a minor version may change names and meanings; every such change is listed here.
 
+## 0.0.3
+
+- **A wrong number repaired.** A window of dates moved *forward* by a shift, in an answer without a date in `by`, lost its first days: `carts@last(1, month)@shift(1, month)` gave 127
+  for 635, and nothing said so. 0.0.1 and 0.0.2 have the fault; `last(n, ...)` and `to_date(...)` with `shift` or `delta` of a positive number. Take this version if you use them.
+- **PostgreSQL 14 to 18**, beside 19: the 241 questions and 890 requests of the tests give the same answers on each. `try_cast` in a model works before 16.
+- **ClickHouse 26.8** (LTS), beside 26.11; 26.3 with enough memory. Before 26.8 the total row had `''` and not an empty cell for a key that cannot be empty.
+- `try_cast` to a decimal with a precision gives nothing for a number too large for it, an infinity or a NaN on PostgreSQL; the first two stopped the statement.
+
 ## 0.0.2
 
 What two readers of 0.0.1 stumbled over. No number of a complete model changes.

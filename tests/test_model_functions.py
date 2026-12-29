@@ -52,11 +52,16 @@ def _plain(v: object) -> object:
     return v.replace(tzinfo=None) if isinstance(v, dt.datetime) else dt.datetime(v.year, v.month, v.day) if isinstance(v, dt.date) else v
 
 
+def _spoken(backend):
+    """The dialect as an engine takes it on this server: PostgreSQL by its version."""
+    return dialect(backend.name).of_version(str(backend.other.con.info.server_version // 10_000)) if backend.name == "postgres" else dialect(backend.name)
+
+
 def test_a_function_gives_duckdbs_value(row, backend):
     wrong = []
     for said, value in VALUES.items():
         try:
-            got = backend.query(dialect(backend.name).finish(f"SELECT {said} AS v FROM mf_row"))[0][0]
+            got = backend.query(_spoken(backend).finish(f"SELECT {said} AS v FROM mf_row"))[0][0]
         except Exception as e:      # noqa: BLE001 — whatever the database's client raises: every one is named
             if backend.name == "mssql" and SINCE_2025 in str(e):
                 continue
@@ -145,7 +150,7 @@ def test_every_function_gives_duckdbs_value_or_is_refused(tables, con, backend, 
             continue
         want = con.execute(f"SELECT {said}, n FROM {table} ORDER BY n").fetchall()
         try:
-            sql = dialect(backend.name).finish(f"SELECT {said} AS v, n FROM {table} ORDER BY n")
+            sql = _spoken(backend).finish(f"SELECT {said} AS v, n FROM {table} ORDER BY n")
         except QueryError:
             refused.append(said)
             continue

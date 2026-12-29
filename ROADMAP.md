@@ -18,7 +18,7 @@ What works, what comes next, and what is not planned. No dates: a thing is done 
 
 1. **Cloud warehouses**: Snowflake, BigQuery, Databricks, Redshift.
 2. **Power BI**: a tested connection.
-3. **Older versions of the databases**: PostgreSQL 14 to 18 and ClickHouse of the last year first. [The databases](docs/databases.md) say which version each is tested on now.
+3. **Older versions of the databases**: Trino, SQL Server and Oracle (PostgreSQL 14 to 18 and ClickHouse 26.8 are done). [The databases](docs/databases.md) say which version each is tested on now.
 4. **A model written in Python**, with classes and methods an editor completes, beside YAML.
 5. **Assistants**: descriptions and units an assistant can rely on, and a measurement on questions asked the way people ask them, without the definitions.
 6. **Speed**: fewer scans of a fact where a database reads a part of the statement twice, rollups chosen more often, faster compiling for databases other than DuckDB.

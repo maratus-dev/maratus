@@ -117,6 +117,12 @@ class FellBack(RuntimeError):
     """pg_duckdb ran a statement on PostgreSQL: DuckDB could not plan it (its warning)."""
 
 
+def _zeros_under_nulls(column, of):
+    """A column with nothing but 0 under its empty values."""
+    import pyarrow as pa
+    return pa.array(column.to_pylist(), type=of)
+
+
 class ClickHouse:
     name = "clickhouse"
     all_nullable = False            # every column Nullable, as tables made without a thought of it (explain_sweep.py --types nullable)
@@ -149,7 +155,11 @@ class ClickHouse:
             self.client.command(f"CREATE TABLE {t} ({made}) ENGINE = MergeTree ORDER BY tuple()")
             # a Float64 put into a Decimal is cut there, not rounded: 16.07 became 16.06
             shown = ", ".join(f'CAST("{c}" AS DECIMAL{kinds[c][kinds[c].index("Decimal") + 7:].rstrip(")")}))' + f' AS "{c}"' if ty == "DOUBLE" and "Decimal(" in kinds[c] else f'"{c}"' for c, ty in cols)
-            self.client.insert_arrow(t, duck.sql(f'SELECT {shown} FROM "{t}"').to_arrow_table())
+            table = duck.sql(f'SELECT {shown} FROM "{t}"').to_arrow_table()
+            for j, field in enumerate(table.schema):          # what stands under an empty day, time or number with a fraction is any number, and ClickHouse before 26.9 counts with it
+                if table.column(j).null_count and str(field.type).startswith(("date", "timestamp", "decimal", "double", "float")):
+                    table = table.set_column(j, field, [_zeros_under_nulls(table.column(j), field.type)])
+            self.client.insert_arrow(t, table)
 
     def query(self, sql: str) -> list[tuple[Any, ...]]:
         return [tuple(r) for r in self.client.query(sql).result_rows]

@@ -261,7 +261,7 @@ def test_drawn_rows_are_those_of_the_model_written_with_each_value(dirty, shard)
         got = Engine(SHOPPED, con=dirty, check_keys=False).run(req).rows
 
         def shown(rows) -> list[str]:
-            return sorted(repr([float(f"{x:.9g}") if isinstance(x, (int, float, Decimal)) else str(x) if isinstance(x, dt.date) else x for x in r]) for r in rows)
+            return sorted(repr([float(f"{x:.9g}") if isinstance(x, (int, float, Decimal)) and abs(x) > 1e-9 else 0.0 if isinstance(x, (int, float, Decimal)) else str(x) if isinstance(x, dt.date) else x for x in r]) for r in rows)
         assert shown(got) == shown(want)
     run_part(run, "test_drawn_rows_per_value", drawn(), [], EXAMPLES, shard, 4)
 

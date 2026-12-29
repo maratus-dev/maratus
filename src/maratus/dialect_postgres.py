@@ -2,8 +2,11 @@
 sqlglot's `postgres`, with the rules below (dialect.py holds DuckDB's SQL, which these extend, and ClickHouse's)."""
 from __future__ import annotations
 
+import copy
+import re
 from collections.abc import Callable
-from typing import ClassVar
+from dataclasses import replace
+from typing import ClassVar, Self
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect as _Dialect
@@ -52,6 +55,14 @@ class Postgres(DuckDB):
     lookups_apart = True
 
     plans: ClassVar[bool] = True            # the statement written for PostgreSQL's planner (dialect_postgres_plans.py)
+
+    def of_version(self, version: str | None) -> Self:
+        """The dialect of this version of PostgreSQL ("15.8", "15"; None: not known, taken for the newest)."""
+        if self.name != "postgres" or version is None or (m := re.match(r"(\d+)", version)) is None or int(m[1]) >= 16:
+            return self
+        out = copy.copy(self)
+        out.functions = replace(self.functions, asks_valid=False)        # type: ignore[misc]
+        return out
 
     def _prepare(self, tree: exp.Expr) -> exp.Expr:
         tree = rewritten(rewritten(tree, _pg_weekday), _text_starts)
