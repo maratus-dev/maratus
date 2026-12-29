@@ -11,6 +11,7 @@ from typing import Any
 from .data_gaps import FactDays
 from .data_profile import Done, FactData, Profile, Unchecked
 from .profile_db import Server
+from .repeated_sums import RepeatedSum
 from .totals_likely import Likely
 
 VERSION = 1
@@ -47,7 +48,8 @@ def load_profile(path: str | Path) -> Profile:
     days = tuple(FactDays(d["fact"], day(d["first"]), day(d["last"]), tuple((day(a), day(b)) for a, b in d["gaps"]), d.get("part", "")) for d in data.pop("days", []))
     server = data.pop("server")
     totals = tuple(Likely(**x) for x in data.pop("totals", []))
+    sums = tuple(RepeatedSum(**{**x, "measures": tuple(x["measures"])}) for x in data.pop("repeated_sums", []))
     keys = data.pop("keys")
-    return Profile(facts=facts, days=days, totals=totals, unchecked=unchecked, done=done,
+    return Profile(facts=facts, days=days, totals=totals, repeated_sums=sums, unchecked=unchecked, done=done,
                    server=Server(server["zone"], server["days_ahead"], server["ignores_case"], _tuples(server["columns_ignoring_case"])),
                    keys=None if keys is None else _tuples(keys), **{k: _tuples(v) for k, v in data.items()})

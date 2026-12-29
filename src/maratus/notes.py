@@ -17,7 +17,7 @@ NoteCode = Literal["NO_LINK", "NO_ROWS", "GUARD", "GUARD_OFF", "NOT_TRIMMED", "T
     "SERIES_CUT", "FORECAST", "FORECAST_FACTORS", "FORECAST_METHOD", "FORECAST_SEASON", "BACKTEST", "ANOMALY", "PROJECTED", "SAMPLED", "NOT_ESTIMATED", "PADDED", "YOUNG_COHORTS", "NOISE", "SURVEY_INTERVALS", "SURVEY_NO_REPLICATES",
     "WITHIN_NOISE", "INTERVAL_CLIPPED", "INTERVAL_FEW_ENTITIES", "INTERVAL_FEW_ALONE", "INTERVAL_TIED_THRESHOLD", "DEFINED", "WINDOW_SO_FAR", "UNUSED_NAME", "SPINE", "SPINE_LEFT_OUT", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "KEY_REPEATED", "KEY_READ_ONCE", "KEY_ROWS_DIFFER",
     "KEYS_NOT_CHECKED", "DATA_ENDS", "DATA_GAP", "ROWS_WITHOUT_DATE", "ROWS_WITHOUT_ENTITY", "OTHER_ENTITY", "ENTITY_NOT_DECLARED", "PROFILE_NOT_CHECKED", "ORPHAN_ROWS", "UNITS_MIXED", "SNAPSHOT_SUMMED",
-    "VERSIONS", "VERSION_NOT_KEPT", "VERSION_ROWS", "VERSION_ALONE", "STORED_TOTALS", "TOTALS_LIKELY", "COUNTER_FELL",
+    "VERSIONS", "VERSION_NOT_KEPT", "VERSION_ROWS", "VERSION_ALONE", "STORED_TOTALS", "TOTALS_LIKELY", "SUM_REPEATED", "COUNTER_FELL",
     "SAME_ENTITIES", "SAME_ENTITIES_LEFT_OUT", "SAME_ENTITIES_PARTLY", "KNOWN_AS_OF", "REVISION", "REVISION_NOT_ADDITIVE", "EXPERIMENT", "EXPERIMENT_ENDED", "SAMPLE_RATIO",
     "SAMPLE_RATIO_MISMATCH", "VARIANTS_MIXED", "UNITS_UNKNOWN", "CUPED", "EXPOSURE_DAY", "PEEKING", "SEQUENTIAL", "FDR", "REGRESSION_TO_MEAN",
     "ORPHANS_NOT_COUNTED",
@@ -292,6 +292,8 @@ CODES: dict[NoteCode, str] = {
     "STORED_TOTALS": "a fact holds rows that are totals of its other rows (`stored_totals`): whether each measure read the totals or the rows beside them",
     "TOTALS_LIKELY": "a column of a fact has a value named as a total (All Grades, Total, Overall) that the model does not declare, and the answer adds its rows to "
                      "the others",
+    "SUM_REPEATED": "a sum adds up a value that is the same on every row of one key of its fact (the freight of an order, on each of its lines), by the data profile: "
+                    "the sum by the rows and once per key",
     "COUNTER_FELL": "how many readings of a counter are below the one before, and what the fact's `reset` makes of them",
     "VERSION_ALONE": "@version(previous): how many of the records read have one version only, so that a difference with it takes them whole",
     "SAME_ENTITIES": "@same_entities (like-for-like): only the rows of the entities present in both compared periods (or, with all, "

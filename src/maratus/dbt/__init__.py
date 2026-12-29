@@ -178,7 +178,8 @@ class _Draft:
             elif r.id in pointing:
                 self.notes.append(f"table {r.table}: which column dates its rows is not said (no `event_time`, no `data_type` of a date): write `facts: {{{r.table}: {{date: ...}}}}`")
         if self.m.facts:
-            self.notes.append("the project has no semantic models: what is summed is not said; a fact has a count of its rows, add the measures")
+            self.notes.append("the project has no semantic models: what is summed is not said; a fact has a count of its rows, add the measures; "
+                              "then `check` them on the data: a table of order lines often has the order's own amounts on each line, and a sum adds them once a line")
 
     def _settle(self, out: dict[str, Any]) -> None:
         for _ in range(2000):

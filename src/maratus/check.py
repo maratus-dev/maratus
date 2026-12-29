@@ -29,6 +29,8 @@ from .model.joined import as_written
 from .model.zones import UTC, utc_time
 from .profile_catalog import read_catalog
 from .profile_checks import ends_early_sql, overlaps_sql
+from .repeated_sums import RepeatedSum, columns_by, per_key
+from .repeated_sums import candidates as summing
 from .request import Compiled, RollupUse
 from .row_order import neighbours_t, order_t
 from .sqltree import duckdb_text
@@ -159,6 +161,13 @@ def check_model(model: Model, rows: Callable[[str], list[Any]], rel: Callable[[s
             sql = likely_sql(model, f, rel(f.table), column)
             if error(sql) is None and (held := judged(model, f, column, shown, rows(finish(sql))[0])) is not None:      # an error: not a column of text
                 notes.append(f"fact {f.name}: {held.said}: a measure that does not name {column} adds them up; stored_totals: {{{column}: {held.value}}} says which to read")
+    _, names = tables_read(model, rel)
+    listed = read_catalog((dialect or DuckDB()).name, sorted(set(names.values())), rows).columns
+    for f in summing(model):                   # a sum over a value that is one per key of several rows: the freight of an order on its lines
+        if f.table in readable and not any(t == f.table for t, _ in missing):
+            told: list[RepeatedSum] = []           # a value that does not bind is told above
+            fault(lambda f=f, told=told: told.extend(per_key(model, f, rel(f.table), columns_by(listed, names.get(f.table)), lambda sql: rows(finish(sql)))))       # type: ignore[misc]
+            notes += [f"fact {f.name}: {x.said}. {x.cure}" for x in told]
     for t, js in model.joins.items():
         for jt, c in js.items():
             orphans(t, c, jt, "the entity" if ent and t == ent.table else f"table {t}")

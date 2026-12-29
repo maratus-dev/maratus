@@ -42,6 +42,7 @@ from .dates import _end
 from .lives_end import lives_end
 from .model import Fact, Model
 from .notes import Note
+from .repeated_sums import repeated_notes
 from .request import Compiled
 from .totals_likely import likely_notes
 
@@ -222,6 +223,7 @@ def profile_notes(model: Model, profile: Profile, c: Compiled) -> list[Note]:
     out += _windows_end(model, profile, c)
     out += _early(model, profile, c)
     out += likely_notes(model, profile.totals, c.told)
+    out += repeated_notes(model, profile.repeated_sums, c.told)
     snapshots: dict[str, list[str]] = {}
     for fact, measure in c.summed:
         if profile.snapshot(fact) is not None:

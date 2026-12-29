@@ -65,7 +65,7 @@ def test_a_budget_of_0_reads_the_catalog_only(dirty, monkeypatch):
     assert p is not None and p.keys == () and not p.facts and not p.values and p.budget == 0
     assert dict(p.sizes)["orders"] == _one(dirty, "SELECT count(*) FROM orders")
     assert all("duckdb_" in sql or "current_database()" in sql or "current_setting(" in sql or sql.startswith("DESCRIBE ") for sql in sent), sent            # the catalog, and types: no row read
-    assert {u.kind for u in p.unchecked} == {"keys", "rows", "entities", "early", "values", "signs", "snapshots", "orphans", "intervals", "overlaps", "days", "dates", "totals"}
+    assert {u.kind for u in p.unchecked} == {"keys", "rows", "entities", "early", "values", "signs", "snapshots", "orphans", "intervals", "overlaps", "days", "dates", "totals", "sums"}
     got = engine.run({"measures": ["revenue"], "by": ["channel"], "period": ["2026-02-01", "2026-02-28"]})
     codes = [n.code for n in got.notes]
     assert "KEYS_NOT_CHECKED" in codes and "profile_seconds=0" in next(n for n in got.notes if n.code == "KEYS_NOT_CHECKED")
