@@ -33,6 +33,7 @@ from .resolve import Resolver
 OFFERED = 3             # alternatives offered at most
 TRIED = 24              # candidates compiled at most
 SECONDS = 2.0           # ... within this time
+BEFORE = 2              # of the requests near a name put right, those offered before another name
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,27 +164,41 @@ def blocked(model: Model, request: dict[str, Any], tables: dict[str, str] | None
 
 def _search(model: Model, request: dict[str, Any], tables: dict[str, str] | None, dialect: DialectLike, refused: tuple[Refusal, ...],
             candidates: list[Candidate], start: float) -> Nearest:
-    """The candidates the engine answers, cheapest first (ties in the order they were made), within the bounds."""
+    """The candidates the engine answers, cheapest first (ties in the order they were made), within the bounds. A name put right whose measure is empty then gives
+    way to what the request of the right name would be offered."""
     seen, found, tried = {_key(request)}, list[Alternative](), 0
-    for c in sorted(candidates, key=lambda c: c.cost):
-        if len(found) >= OFFERED or tried >= TRIED or time.perf_counter() - start > SECONDS:
-            break
+    left = sorted(candidates, key=lambda c: c.cost)
+    while left and len(found) < OFFERED and tried < TRIED and time.perf_counter() - start <= SECONDS:
+        c = left.pop(0)
         if (k := _key(c.request)) in seen:
             continue
         seen.add(k)
         tried += 1
-        if _answers(model, c.request, tables, dialect):
+        if (stopped := _blocks(model, c.request, tables, dialect)) is None:
+            continue
+        as_of, blocks = stopped
+        if not blocks:
             found.append(Alternative(c.request, c.change, c.kind))
+        elif c.kind == "name":
+            left = sorted([*left, *_named_then(model, c, blocks, as_of)], key=lambda c: c.cost)
     return Nearest(refused, tuple(found), tried)
 
 
-def _answers(model: Model, request: dict[str, Any], tables: dict[str, str] | None, dialect: DialectLike) -> bool:
-    """Does the engine answer the request, every measure with a value somewhere?"""
+def _named_then(model: Model, c: Candidate, blocks: list[Block], as_of: dt.date) -> list[Candidate]:
+    """The nearest requests of one whose names are right now and whose measure is empty all the same (`spnd` by country: spend has no link to country), each saying both
+    changes and what is missing. The nearest BEFORE of them come before the next name, which is another measure; the rest after every name."""
+    near = sorted(for_blocks(model, c.request, blocks, as_of), key=lambda x: x.cost)
+    change = "; ".join([c.change, *(b.why for b in blocks)])
+    return [Candidate(c.cost + (n / 100 if n <= BEFORE else 1 + n / 100), x.request, f"{change}; {x.change}", x.kind) for n, x in enumerate(near, 1)]
+
+
+def _blocks(model: Model, request: dict[str, Any], tables: dict[str, str] | None, dialect: DialectLike) -> tuple[dt.date, list[Block]] | None:
+    """(as_of, the measures of the request that are empty in every row: none when it is answered); None when the engine refuses it."""
     try:
         compile_query(model, request, tables, dialect)
-        return not blocked(model, request, tables, dialect)[1]
+        return blocked(model, request, tables, dialect)
     except (QueryError, TypeError, ValueError):
-        return False
+        return None
 
 
 def _key(request: dict[str, Any]) -> str:

@@ -18,10 +18,11 @@ from .derived_ends import ended_by, opened, raw_end
 from .dialect import DuckDB
 from .formula import columns_in, qualify
 from .joined_sql import MADE, JoinedRows
+from .last_day_sql import mark_row_t
 from .model import TAKEN, Fact, GroupColumn, Groups, Model
 from .model.refs import IDENT
 from .row_order import linked, order_t, valued_t
-from .sqltree import duckdb_text, relation
+from .sqltree import cast, duckdb_text, relation
 
 ROUND = 6                # a sum of floats is a key and a condition: rounded, as a dimension from a measure is
 
@@ -126,7 +127,9 @@ def _last_days(model: Model, src: Fact, rel: Callable[[str], str], d: DuckDB) ->
     if model.read_to is None:
         return []
     last, of = duckdb_text(d.date_t(model.read_to)), model.marked(src)
-    return [last, *([f"coalesce((SELECT CAST({src.watermark} AS DATE) FROM {rel(of)} AS {of}), {last})"] if src.watermark is not None else [])]
+    if src.watermark is None:
+        return [last]
+    return [last, f"coalesce(({duckdb_text(mark_row_t([cast(src.watermark, 'DATE')], src.watermark, f'{rel(of)} AS {of}'))}), {last})"]
 
 
 def _ended(model: Model, src: Fact, rel: Callable[[str], str], d: DuckDB) -> str:

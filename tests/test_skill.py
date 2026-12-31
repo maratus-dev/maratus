@@ -11,6 +11,7 @@ from conftest import MODEL
 
 from maratus import NOTE_CODES, QUERY_ERRORS, Engine
 from maratus.__main__ import main
+from maratus.mcp_words import INSTRUCTIONS
 from maratus.so_far import CODE as PERIOD_NOT_OVER
 
 SKILL = Path(__file__).resolve().parents[1] / "src" / "maratus" / "skills" / "measures" / "SKILL.md"
@@ -49,6 +50,12 @@ def test_the_examples_are_answered(con):
 def test_the_codes_it_names_are_the_engine_s():
     codes = set(re.findall(r"\b[A-Z]{2,}(?:_[A-Z]+)+\b|\bCAVEAT\b|\bCONFLICT\b", TEXT))
     assert len(codes) > 12 and codes <= {*NOTE_CODES, *QUERY_ERRORS, PERIOD_NOT_OVER}
+
+
+def test_an_assistant_is_told_when_to_stop():
+    """The skill said it and the server's own instructions did not: an assistant that reads no skills went on asking."""
+    said = "After three refusals of one question stop, and say what you tried."
+    assert said in TEXT and said in INSTRUCTIONS
 
 
 def test_the_command_writes_it_where_skills_are_read(tmp_path, capsys):

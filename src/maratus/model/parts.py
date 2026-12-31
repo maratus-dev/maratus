@@ -13,6 +13,7 @@ from ..formula import (
     fill_tables,
     placeholders,
 )
+from .calendars import no_unit
 from .checks import _condition
 from .entities import no_life
 from .keys import MODEL_KEYS, WITHIN, WITHIN_OF, _ident, _mapping
@@ -37,7 +38,7 @@ from .objects import (
     value_dims,
 )
 from .over import with_as_of
-from .refs import ENTITY, FUNNEL_ORDER_OF, FUNNEL_ORDERS, GRAINS, STATES, TIME_AGGS, TIME_UNIT_OF, TIME_UNITS, Grain, StepUnit, Within, known_agg
+from .refs import ENTITY, FUNNEL_ORDER_OF, FUNNEL_ORDERS, STATES, TIME_AGGS, TIME_UNIT_OF, TIME_UNITS, UNIT_OF, StepUnit, Within, known_agg
 from .tables import _own_table
 from .undated import no_day
 
@@ -186,8 +187,10 @@ def _rollups(raw: Any, model: Model) -> dict[str, Rollup]:
             if model.many(fact, dim):         # a row counted once per value: the rollup's rows would add up to more than its fact
                 raise ModelError(f"{what}: dimensions: {d} has several values per row of {fact.name} (through a bridge); a breakdown by it is read from the rows")
         grain = v.get("grain", "day")
-        if grain not in GRAINS:
-            raise ModelError(f"{what}: grain must be one of {', '.join(GRAINS)}")
+        unit = model.calendar.unit(grain)
+        if unit is None:
+            known = UNIT_OF.get(grain) if isinstance(grain, str) else None
+            raise ModelError(f"{what}: grain: {no_unit(known)}" if known else f"{what}: grain must be one of {', '.join(model.calendar.units)}")
         cohort = v.get("cohort", False)
         if not isinstance(cohort, bool):
             raise ModelError(f"{what}: cohort is true or false")
@@ -216,7 +219,7 @@ def _rollups(raw: Any, model: Model) -> dict[str, Rollup]:
         taken.add(table)
         # the anchor its cohort day and its dimensions from measures (a life window's days) are counted from
         counted = cohort or any(model.dimensions[d].measure for d in dims)
-        out[str(name)] = Rollup(str(name), fact.name, tuple(names), tuple(dims), cast(Grain, grain), cohort, table, str(v.get("description", "")),
+        out[str(name)] = Rollup(str(name), fact.name, tuple(names), tuple(dims), unit, cohort, table, str(v.get("description", "")),
                                 (model.entity.anchor or "") if counted and model.entity else "", cast(Literal["", "month"], partition))
     return out
 

@@ -9,6 +9,7 @@ from sqlglot import exp
 
 from .. import sqltree as t
 from ..grains import whole_until
+from ..last_day_sql import mark_row_t
 from ..model import Fact
 from ..notes import Note
 from ..resolve import Inst
@@ -17,6 +18,10 @@ from .core import _Core
 from .grains import grain_known_note, grain_mark_t
 from .samples import _bases
 from .sql import most_t
+
+# the last day where the data tell none (a table without rows, no load time on any): no row is after it, and as_of comes first. Here, in one row, and not in the
+# condition on the fact's rows: there DuckDB no longer skipped rows by it (40M rows: 0.15 -> 0.3 s). Within ClickHouse's Date32, which ends in 2299
+NO_LAST_DAY = dt.date(2200, 1, 1)
 
 
 class _Watermarks(_Core):
@@ -35,8 +40,8 @@ class _Watermarks(_Core):
         if (last := self.mark_day(f)) is not None:
             return self.d.date_t(last)
         if f.name not in self.marks:
-            day = t.cast(str(f.watermark), "DATE") if f.grain is None else grain_mark_t(self.d, f, self.as_of, self.m.calendar)
-            cte = t.cte(f"wm_{f.name}", t.select([t.alias(day, "__wm", quoted=False)], t.relation(f"{self.rows_of(self.m.marked(f))} AS {self.m.marked(f)}") if f.watermark is not None else None),
+            day = t.func("coalesce", t.cast(str(f.watermark), "DATE"), self.d.date_t(NO_LAST_DAY)) if f.grain is None else grain_mark_t(self.d, f, self.as_of, self.m.calendar)
+            cte = t.cte(f"wm_{f.name}", mark_row_t([t.alias(day, "__wm", quoted=False)], f.watermark, f"{self.rows_of(self.m.marked(f))} AS {self.m.marked(f)}"),
                         materialized=self.d.once_t)
             self.marks[f.name] = cte
         return t.scalar(t.select([t.column("__wm")], t.table(f"wm_{f.name}")))

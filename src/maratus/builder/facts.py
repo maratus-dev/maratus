@@ -58,7 +58,21 @@ class _Facts(_Core):
             texts += [*((self.fact(i).clock,) if own is None else (own.utc_name, own.zone_name)), *(fill(c, column) for _, c in fn.steps), *(fill(x.where, column) for x in fn.exclude)]
         return list(dict.fromkeys([*(c for text in texts if text for c in columns_in(text) if not c.startswith("__")), *self.hours_column(i), *self.seconds_columns(i), *self.version_read(i), *self.kind_columns(i),
                                    *(survey_columns(self.m, self.q, i) if value else ()),
-                                   *(c.fell for c in counters_read(self.fact(i), x.expr if value else None, x.where))]))
+                                   *(c.fell for c in counters_read(self.fact(i), x.expr if value else None, x.where)), *(self.gap_columns(i) if value else ()),
+                                   *([key] if value and (key := self.guest_key(i)) is not None else [])]))
+
+    def gap_columns(self, i: Inst) -> list[str]:
+        """The date of the reading before, and the key, of the readings a measure of a counter's growth reads, where a note may say that growth crossed into the answer's period, or
+        out of it (statement_warned.py). Not of an instance moved by a shift, nor of one dated by another date than the order of the readings."""
+        x, f = self.m.measures[i.measure], self.fact(i)
+        read = counters_read(f, x.expr, x.where)
+        if not self.gaps_told or not read or i.shift or i.trim or i.window or f.order_by or not (self.days_counted(i)[0] or self.starts_t(i)):
+            return []
+        return [*f.sequence, *(c.since for c in read)]
+
+    def starts_t(self, i: Inst) -> list[exp.Expr]:
+        """The first day of each calendar period of `by` an instance's row is in."""
+        return [self.key_t(i, k, j) for j in self.kept(i) if (k := self.by[j]).kind == "date"]
 
     def dates(self, i: Inst) -> tuple[dt.date | None, dt.date | None]:
         """Dates of the fact's column outside which the instance's conditions keep none of its rows (no first day: no
@@ -66,6 +80,10 @@ class _Facts(_Core):
         instance counts a row on (moved by a shift) and by the row's own date."""
         if not saves("days_read"):            # every row known: what the request keeps, the conditions say again
             return None, None if self.ahead(i) else self.as_of
+        return self.days_counted(i)
+
+    def days_counted(self, i: Inst) -> tuple[dt.date | None, dt.date | None]:
+        """`dates`, whichever rows the statement reads."""
         lo, last = self._dates(i)
         if i.cut and not i.life and not self.life_keys(i):      # @before, @after cut the rows' own dates
             lo = max(lo or i.cut.first, i.cut.first) if i.cut.first else lo
@@ -480,8 +498,7 @@ class _Facts(_Core):
         hour = [("__wall", self.wall_t(f))] if self.reads_hour() else []     # the hour of the day: the row's time on the wall
         if not used or not f.entity or self.m.entity is None:
             return hour
-        ent = self.m.entity
-        out: list[tuple[str, exp.Expr]] = [(f'"__ax_{a.name}"', t.paren(qualify(a.since, ent.table)) if joined else t.cast(t.lit(None), "TIMESTAMP"))
+        out: list[tuple[str, exp.Expr]] = [(f'"__ax_{a.name}"', self.since_t(f, a.name) if joined else t.cast(t.lit(None), "TIMESTAMP"))
                                            for a in dict.fromkeys(a for a, _ in used)]
         return out + self.hour_columns_t(f, joined) + hour     # the row's time on the clock its hours are counted on (elapsed.py); its wall clock for the hour of the day
 

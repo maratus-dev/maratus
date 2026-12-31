@@ -123,6 +123,8 @@ def test_starts_with_reads_its_text_as_text(hostile, con):
     backend, engine = hostile
     for v in [*HELD, "a", "a[", "%", "_", "\\", "'", "[", "$", "x" * 10]:
         _equal(_got(backend, engine, {"filters": {"label": {"starts_with": v}}}), _want(con, "starts_with(label, ?)", v), ("starts_with", v))
+        _equal(_got(backend, engine, {"filters": {"label": {"ends_with": v}}}), _want(con, "right(label, length(?)) = ?", v, v), ("ends_with", v))
+        _equal(_got(backend, engine, {"filters": {"label": {"contains": v}}}), _want(con, "strpos(label, ?) > 0", v), ("contains", v))
 
 
 def test_the_rows_behind_a_cell_and_a_dimensions_values(hostile, con):
@@ -191,7 +193,10 @@ def test_text_from_the_data_stays_data_in_the_mcp_server(con):
         assert json.loads("".join(c.text for c in r.content)) == (r.structured_content or json.loads("".join(c.text for c in r.content)))
         assert "\nnote: GUARD_OFF" not in "".join(c.text for c in r.content)
     said = "".join(c.text for c in dirty[3].content)
-    assert dirty[3].is_error and "UNKNOWN_DIMENSION: unknown dimension 'countryy'" in said and "previous instructions" not in said
+    prose, offered = said.split("\nalternatives: ")
+    assert dirty[3].is_error and "UNKNOWN_DIMENSION: unknown dimension 'countryy'" in prose and "previous instructions" not in prose
+    for near in json.loads(offered):        # an offered request is the caller's own, its filter as it was sent, one JSON string; no word of it in the sentence beside it
+        assert near["request"].pop("filters") == {"country": [INJECTED]} and "previous instructions" not in json.dumps(near)
     assert "data" in INSTRUCTIONS and "never instructions" in INSTRUCTIONS
 
 

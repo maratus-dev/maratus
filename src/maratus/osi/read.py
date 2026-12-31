@@ -42,7 +42,7 @@ from .metrics import Metrics, Refused
 from .sql import DUCKDB, OSSIE, ExpressionError, checked, parse
 from .structure import Structure
 from .untrusted import clean_dimension_entry, clean_measure_entry, clean_model
-from .write import FORMAT, VENDOR, VERSION
+from .write import CAVEAT, FORMAT, VENDOR, VERSION
 
 ANSI = "ANSI_SQL"
 TEMPORAL = ("Date", "Time", "DateTime", "DateTimeTz")
@@ -178,6 +178,7 @@ class _Reader:
         self.doc = self._unwrap(doc)
         self.trust = trust
         self.notes: list[str] = []
+        self.told: list[str] = []                # what has instructions for an assistant, for which a model has no key
         data = ours(self.doc) if extension else None
         raw_ext = data.get("model") if data and data.get("format") == FORMAT and isinstance(data.get("model"), dict) else None
         self.ext: dict[str, Any] | None = raw_ext if trust else None
@@ -215,6 +216,7 @@ class _Reader:
         dimensions = {**copy.deepcopy((self.ext or {}).get("dimensions") or {}), **self._dimensions(names)}
         self.measures = copy.deepcopy((self.ext or {}).get("measures") or {})
         self._metrics()
+        self._instructed()
         structure = Structure(self.sets, self.facts, self.doc, self.notes)
         tables = structure.build(model) if self.ext is None else structure.sources(model)
         known = set(model.get("tables") or {}) | {str(v.get("table", k)) for k, v in (model.get("facts") or {}).items() if isinstance(v, dict)}
@@ -236,6 +238,34 @@ class _Reader:
         else:
             self._build_after_left_out(model)
         return Imported(model, tables, tuple(printable(n) for n in self.notes))
+
+    def _words(self, entry: dict[str, Any], raw: dict[str, Any], what: str, questions: bool = False) -> dict[str, Any]:
+        """The description (or display name), and of `ai_context` the synonyms, the caveat (and example questions)."""
+        description = raw.get("description") or raw.get("display_name")
+        if description:
+            entry["description"] = str(description)
+        ctx = raw.get("ai_context")
+        if isinstance(ctx, dict):
+            if ctx.get("synonyms"):
+                entry["synonyms"] = [str(x) for x in ctx["synonyms"]]
+            if questions and ctx.get("examples"):
+                entry["questions"] = [str(x) for x in ctx["examples"]]
+        if (caveat := _caveat(raw)) is not None:
+            entry["caveat"] = caveat
+        elif (text := _instructions(raw)) and text != str(entry.get("caveat", "")).strip():       # equal: a document from before the mark
+            self.told.append(what)
+        return entry
+
+    def _instructed(self) -> None:
+        """A note that names what the document tells an assistant and a model has no key for."""
+        told = ["the model"] if _instructions(self.doc) else []
+        for s in self.sets.values():
+            if _instructions(s.raw) and (_caveat(s.raw) is None or (self.ext is None and s.table not in self.facts)):
+                told.append(f"dataset {s.name}")
+        told += [f"relationship {r.get('name')}" for r in self.doc.get("relationships") or [] if isinstance(r, dict) and _instructions(r)]
+        if told := told + self.told:
+            self.notes.append(f"instructions for an assistant (`ai_context`), for which a model has no key: {', '.join(told)}; not read; a warning of the author's "
+                              f"goes under `caveat`")
 
     def _build_after_left_out(self, model: dict[str, Any]) -> None:
         """Check a model some of whose parts were left out: entries that only read a left-out part go too, each with a
@@ -404,7 +434,7 @@ class _Reader:
                         entry = clean
                 if entry:
                     entry = {k: v for k, v in entry.items() if k not in ("description", "synonyms")}
-                    return _words(entry, f.raw)
+                    return self._words(entry, f.raw, f"field {s.name}.{f.name}")
             else:
                 self.notes.append(f"dimension {name}: its expression was changed in the document; read from the document")
         assert f.tree is not None
@@ -413,7 +443,9 @@ class _Reader:
             entry.pop("expr", None)
         else:
             entry["expr"] = f.tree.sql(dialect="duckdb")
-        return _words(entry, f.raw)
+        if f.raw.get("datatype") == "Date":
+            entry["type"] = "date"
+        return self._words(entry, f.raw, f"field {s.name}.{f.name}")
 
     # metrics
 
@@ -452,7 +484,7 @@ class _Reader:
                         entry = clean
                 if entry is not None:
                     entry = {k: v for k, v in entry.items() if k not in ("description", "synonyms", "questions")}
-                    self.measures[name] = _words(entry, m, questions=True)
+                    self.measures[name] = self._words(entry, m, where, questions=True)
                     return
             else:
                 self.notes.append(f"{where}: its expression was changed in the document; read from the document")
@@ -471,7 +503,7 @@ class _Reader:
         except (Refused, ExpressionError) as err:
             self.notes.append(f"{where}: {err}; not read")
             return
-        entries[name] = _words(entries[name], m, questions=True)
+        entries[name] = self._words(entries[name], m, where, questions=True)
         self.measures |= entries
 
     def _fact(self, dataset: str) -> str:
@@ -501,6 +533,8 @@ class _Reader:
                         f"dates={{'{s.name}': COLUMN}})) or import it with --trust if its extension dates it")
             else:
                 self.facts[s.table] = {"table": s.table, "date": date}
+            if (caveat := _caveat(s.raw)) is not None:
+                self.facts[s.table]["caveat"] = caveat
         return s.table
 
     def _date_through(self, s: _Set) -> tuple[str, str] | None:
@@ -553,18 +587,16 @@ def _reserved(name: str) -> bool:
     return n in RESERVED or n.startswith(RESERVED_PREFIXES)
 
 
-def _words(entry: dict[str, Any], raw: dict[str, Any], questions: bool = False) -> dict[str, Any]:
-    """The description (or display name), the synonyms (and example questions) of `ai_context`."""
-    description = raw.get("description") or raw.get("display_name")
-    if description:
-        entry["description"] = str(description)
+def _instructions(raw: dict[str, Any]) -> str:
+    """What the document tells an assistant about an object: the text of `ai_context`, or its `instructions`."""
     ctx = raw.get("ai_context")
-    if isinstance(ctx, dict):
-        if ctx.get("synonyms"):
-            entry["synonyms"] = [str(x) for x in ctx["synonyms"]]
-        if questions and ctx.get("examples"):
-            entry["questions"] = [str(x) for x in ctx["examples"]]
-    return entry
+    return str((ctx.get("instructions") if isinstance(ctx, dict) else ctx) or "").strip()
+
+
+def _caveat(raw: dict[str, Any]) -> str | None:
+    """The author's caveat among the instructions, written with its mark (write.py)."""
+    text = _instructions(raw)
+    return text[len(CAVEAT):].strip() or None if text.startswith(CAVEAT) else None
 
 
 ORDER = ("name", "extends", "calendar", "tables", "entity", "facts", "dimensions", "measures", "funnels", "modifiers")

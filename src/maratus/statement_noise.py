@@ -75,7 +75,7 @@ def noise_columns(b: _Builder, model: Model, q: Query, exprs: dict[str, exp.Expr
         if len(weighted.measures) == len(q.measures):
             return Noisy(columns, weighted.joins, ctes)
         b.notes.append(noise_note(model, q.intervals, boot.ranged, boot.exact, without, q.sample is not None, q.bootstrap, rates.posterior, rates.through,
-                                  rates.paired, more=[*_thresholds(b, exprs, insts, read, boot.ranged, True, False), *replicated_notes(b, exprs, insts, boot.ranged),
+                                  rates.paired, more=[*b.unnamed_guests(list(insts)), *_thresholds(b, exprs, insts, read, boot.ranged, True, False), *replicated_notes(b, exprs, insts, boot.ranged),
                                                        *_refitted(again, boot.ranged, bool(q.totals or q.subtotals or q.sets)), *_beyond(model, boot.thin),
                                                        *small_words(model, _grouped(q, exprs, insts, boot.ranged), True), *alone_words(_lone(b, q, exprs, insts, boot.ranged))]))
         return Noisy(columns, [*boot.joins, *rates.joins, *weighted.joins], ctes)
@@ -88,7 +88,7 @@ def noise_columns(b: _Builder, model: Model, q: Query, exprs: dict[str, exp.Expr
     joins += [*rates.joins, *weighted.joins]
     b.notes.extend(weighted.notes([*got.ranged, *got.exact], exprs, insts, b))
     bounds = _clip(model, q, exprs, insts, columns, [m for m in got.ranged if m not in rates.measures and m not in got.logged])
-    more = [*_thresholds(b, exprs, insts, read, got.ranged, False, probed), *([range_note(bounds)] if bounds else []),
+    more = [*b.unnamed_guests(list(insts)), *_thresholds(b, exprs, insts, read, got.ranged, False, probed), *([range_note(bounds)] if bounds else []),
             *([log_note(list(got.logged), [m for m in got.ranged if m not in got.logged])] if q.log_scale else []),
             *([] if probed else [*small_words(model, _grouped(q, exprs, insts, got.ranged)), *alone_words(_lone(b, q, exprs, insts, got.ranged))])]
     if len(weighted.measures) < len(q.measures):

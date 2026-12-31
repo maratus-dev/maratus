@@ -18,7 +18,7 @@ from ..model import (
 )
 from ..model.days_only import dated
 from ..resolve import Inst
-from ..row_order import order_t
+from ..row_order import after_t
 from ..sqltree import Piece
 from .core import _Core
 from .durations import NEXT_AT
@@ -347,8 +347,7 @@ class _States(_Core):
             assert f.end is not None
             if at:
                 return t.subquery(t.select([t.star(y), *self.next_row_t(f, y)], rel_cap(y)), alias)
-            lead = t.window(t.func("lead", t.piece(f.start(y))), partition=[t.col(f.end, y, quoted=False)], order=order_t(f, y))
-            inner = t.select([t.star(y), t.alias(lead, "__next", quoted=False)], rel_cap(y))
+            inner = t.select([t.star(y), t.alias(after_t(f, y, t.piece(f.start(y))), "__next", quoted=False)], rel_cap(y))
             return t.subquery(inner, alias)
 
         def raw() -> exp.Expr:

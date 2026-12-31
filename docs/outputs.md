@@ -85,13 +85,21 @@ psql "host=127.0.0.1 port=15432 dbname=shop user=me" -c "SELECT country, MEASURE
   to write, not a number: summed over groups a buyer would count twice. A measure with modifiers is a column of its own
   inside `MEASURE("revenue@D7@no_whales")`; arithmetic over measures (`SUM(revenue) / SUM(orders)`) is a formula of the request.
 - `WHERE` on dimensions becomes `filters`, with SQL's meaning: `country <> 'DE'` leaves out the customers without a
-  country. `=`, `<>`, `<`, `>`, `<=`, `>=`, `IN`, `BETWEEN`, `IS NULL`, `LIKE 'text%'`, `AND`, `OR`, `NOT`.
+  country. `=`, `<>`, `<`, `>`, `<=`, `>=`, `IN`, `BETWEEN`, `IS NULL`, `LIKE` and `ILIKE` of
+  `'text%'`, `'%text'` and `'%text%'`, `AND`, `OR`, `NOT`.
   A condition on the dates of a calendar key is the period: `day >= '2026-02-01' AND day < '2026-03-01'`, `month =
   '2026-02-01'` (`cohort_month ...` the cohort); `date_trunc('month', day)` is the key `month`.
-- `HAVING` on measures, `ORDER BY`, `LIMIT`, `OFFSET`, `DISTINCT`, and a SELECT over a SELECT that picks its columns
-  (Power BI wraps its queries so). Without `GROUP BY` and aggregates, the keys shown are the groups (Power BI's import).
-  A SELECT of one dimension alone gives its values (a slicer's list). Joins, window functions, `WITH`, `UNION`,
-  expressions over keys and `SELECT *` (but its shape: `LIMIT 0`) are refused with the reason; nothing writes.
+- `HAVING` on measures, `ORDER BY`, `LIMIT`, `FETCH FIRST`, `OFFSET`, `DISTINCT`. The first rows of an order that a
+  measure leads are asked of the engine (`sort`, `limit`), so a top 10 of a big breakdown reads ten rows. Without
+  `GROUP BY` and aggregates, the keys shown are the groups (Power BI's import). A SELECT of one dimension alone gives its
+  values (a slicer's list); `MIN(day)`, `MAX(day)`, `COUNT(DISTINCT country)` the range and the number of the values that
+  have rows (a date slicer asks for them), in a SELECT without measures.
+- A SELECT over a SELECT, or over a `WITH`, is computed from the inner one's rows, as in PostgreSQL: `WHERE` (Power BI
+  puts `not "a0" is null` around every query), `GROUP BY`, `HAVING`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, arithmetic,
+  `CASE`, `COALESCE`. `SUM` there adds the rows it is given: distinct counts of the inner groups added up come with a
+  notice, `NOT_ADDITIVE`. An inner SELECT without `GROUP BY` is a view of the table, not its rows: `COUNT(*)` over it is
+  refused. Joins, window functions, `UNION`, expressions over keys beside a measure, `TABLESAMPLE`, `DISTINCT ON` and
+  `SELECT *` from the table (but its shape: `LIMIT 0`) are refused with the reason; nothing writes.
 - The notes of an answer arrive as notices (`NO_LINK: ...`), which psql and DBeaver show; `EXPLAIN SELECT ...` shows the
   request and the engine's statement.
 - Bound to 127.0.0.1. Another `--host` needs `--allow-remote` and a password (`--password-env VAR`: the environment
@@ -103,6 +111,11 @@ psql "host=127.0.0.1 port=15432 dbname=shop user=me" -c "SELECT country, MEASURE
   stalls the server. A malformed message ends its connection with 08P01, quietly (the traceback at DEBUG); text that is
   not UTF-8 is an error of its statement, 22021, and the connection goes on, as in PostgreSQL.
   `--port` 15432 by default; `--request` keys added to every request (`as_of`); without it, today minus `as_of_lag`.
+- `SET as_of = '2026-03-10'` (or `semantic.as_of`) answers every later query of the connection as of that day: Tableau's
+  initial SQL, a psql session, `options=-c as_of=2026-03-10` in a connection string, `SELECT set_config('as_of',
+  '2026-03-10', false)`; `'data'` is the last complete day of the data. `SHOW as_of` tells the day in force, `RESET as_of`
+  goes back, `SET LOCAL` holds to the end of its transaction. The settings of PostgreSQL that drivers send are taken, as
+  none changes a number here; any other name is an error (42704), not a setting taken and not used.
 
 Power BI Desktop (and Excel's Get Data, the same connector):
 

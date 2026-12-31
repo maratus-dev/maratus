@@ -7,7 +7,7 @@ import re
 import statistics
 from typing import Any
 
-from .calculator import calc
+from .calculator import calc, divided
 from .calendars import period_spec, relative
 from .forecast_math import FORECAST_CALL, words_after
 from .nodes import formula_texts, projected_parts, projects
@@ -72,7 +72,7 @@ class Totals:
                 raise Refused(f"having on {name}: text is compared with words")
             if any(isinstance(v, bool) for v in told) and not is_flag(self.m, name.split("@")[0]):
                 raise Refused(f"having on {name}: a number, not true or false (a flag is a formula that compares)")
-            given = [v for k in ("in", "not", "between", "gt", "lt") if k in spec
+            given = [v for k in ("in", "not", "between", "gt", "gte", "lt", "lte") if k in spec
                      for v in (spec[k] if isinstance(spec[k], list) else [spec[k]]) if v is not None]
             days = [v for v in given if isinstance(v, str)]
             if text and whole_call("payback", text):
@@ -200,7 +200,7 @@ class Totals:
             vals = list(r)
             for j, (text, ncalls) in summing.items():
                 got = [self.summed_call(self.calls[shown[j]][c], under, s) for c in range(ncalls)]
-                vals[s + j] = calc(self.con, text, [f"__c{c}" for c in range(ncalls)], [tuple(got)])[0] if ncalls else None
+                vals[s + j] = calc(self.con, divided(text), [f"__c{c}" for c in range(ncalls)], [tuple(got)])[0] if ncalls else None
                 vals[s + j] = rounded(vals[s + j], places(self.m.measures, shown[j]))
             vals[-1] = any(k in self.bd_estimates for k in under)
             out.append(tuple(vals))
@@ -258,7 +258,7 @@ class Totals:
                 raise Refused(f"unknown dimension {d}")
             if spec.get("between") == [None, None]:
                 raise Refused("between open on both sides")
-            if d in LIFECYCLE and any(k in spec for k in ("between", "gt", "lt", "starts_with", "every")):
+            if d in LIFECYCLE and set(spec) - {"in", "not", "empty"}:
                 raise Refused("a lifecycle key is one of new, returning, resurrecting, dormant: in, not or empty")
             if d in LIFECYCLE and any(not isinstance(v, str) or v not in ("new", "returning", "resurrecting", "dormant")
                                       for k in ("in", "not") for v in (spec.get(k) if isinstance(spec.get(k), list) else [spec.get(k)] if k in spec else [])):
@@ -339,7 +339,7 @@ class Totals:
         columns = as_shown(m.measures, req["measures"], columns, self.sample is not None)
         columns += factors                        # the factors chosen (auto), after the intervals and is_few_sampled
         if self.zoned is not None and self.filled() != self.period:      # of the rows added past `period`, only those a forecast fills
-            keep = [n for n, k in enumerate(keys_sorted) if k[self.zoned] is None or k[self.zoned] <= self.period[1] or k in self.zones]
+            keep = [n for n, (k, told) in enumerate(zip(keys_sorted, self.with_told(keys_sorted))) if told[self.zoned] is None or told[self.zoned] <= self.period[1] or k in self.zones]
             keys_sorted, columns = [keys_sorted[n] for n in keep], [[c[n] for n in keep] for c in columns]
             cells = None if cells is None else [cells[n] for n in keep]
         kept_keys = keys_sorted

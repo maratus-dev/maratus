@@ -9,6 +9,7 @@ from sqlglot import exp
 
 from .builder import _Builder
 from .dialect import DuckDB
+from .orphans import Hoisted
 from .request import Compiled
 from .resolve import Inst
 
@@ -19,6 +20,7 @@ class Drafted:
     statement: exp.Expr
     probe: exp.Expr | None
     rest: Compiled                       # everything else of the answer (its `sql`, its probe's, empty)
+    counted: Hoisted | None = None        # of the answer for one value of a parameter: what its notes need counted, for the statement of them all
 
     def finished(self, d: DuckDB) -> Compiled:
         """The answer in the dialect's SQL. It takes the trees over (dialect.finish changes them in place)."""

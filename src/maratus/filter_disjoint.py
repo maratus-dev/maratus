@@ -1,7 +1,7 @@
 """FILTER_DISJOINT: a measure's own filter (a filter modifier such as `@de`) and a filter of the request on the same dimension, or
 two filter modifiers of the measure, that no value passes together. Filters are ANDed (as in MetricFlow and Cube; DAX's CALCULATE
 replaces the filter on a column instead: SEMANTICS section 3), so the measure is empty, which looks like a measure with no data. Only the
-filters whose values are listed or bounded are compared (in, not, between, gt, lt); any other part (`empty`, `starts_with`, `every`)
+filters whose values are listed or bounded are compared (in, not, between, gt, lt); any other part (`empty`, `starts_with` and the other parts of a text, `every`)
 leaves the pair unjudged, never a false note."""
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _admits(a: Allowed, v: Any) -> bool:
 
 
 def _judged(a: Allowed) -> bool:
-    return a.empty is None and a.prefix is None and not a.every
+    return a.empty is None and not a.texts and not a.every
 
 
 def disjoint(a: Allowed, b: Allowed) -> bool:

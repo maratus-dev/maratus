@@ -38,7 +38,7 @@ from .private import check_private, private_columns, private_of
 from .queries import check_queries
 from .reads import check_columns
 from .refs import IDENT
-from .rounding import check_rounds
+from .rounding import check_rounds, with_units
 from .row_zones import row_zones_of
 from .samples import check_sample_keys, stored_samples
 from .sessions import check_sessions
@@ -121,6 +121,7 @@ def _build(raw: dict[str, Any], chosen: str | None = None, alone: bool = False, 
     check_formulas(measures, modifiers, dimensions, [*(entity.own_keys if entity else ()), *calendar.keys], _anchor_names(entity),
                    [a.key(u) for a in entity.axes.values() for u in a.units] if entity else ())
     check_units(measures)
+    measures = with_units(raw.get("units"), measures, chosen is None)
     _words(raw, measures, dimensions)
     lag = raw.get("as_of_lag", 1)
     if isinstance(lag, bool) or not isinstance(lag, int) or lag < 0:

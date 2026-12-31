@@ -241,8 +241,8 @@ class Data:
         return physical if name is None else ".".join('"' + part.strip('"') + '"' for part in name.split("."))
 
     def mark(self, fact: str) -> dt.date | None:
-        """The fact's own last day of data (its `watermark`, an aggregate over its table): nothing of the fact is known
-        after it. None without one, or for a table without rows."""
+        """The fact's own last day of data (its `watermark`, an aggregate over its table or a constant): nothing of the fact is known
+        after it. None without one, or where the data tell none (a table without rows, no load time on any)."""
         f = self.m.facts[fact]
         if f.watermark is None:
             return None
@@ -250,7 +250,9 @@ class Data:
         if k not in self.cache:
             source = self.shown(self.m.source(t)) if self.own_clocks(self.m.source(t)) else self.named(t)
             with session(self.con, self.zone_read(t)):
-                self.cache[k] = as_date(self.con.execute(f"SELECT CAST({f.watermark} AS DATE) FROM {source} AS {t}").fetchone()[0])
+                rows = self.con.execute(f"SELECT CAST({f.watermark} AS DATE) FROM {source} AS {t}").fetchall()
+                rows = rows or self.con.execute(f"SELECT CAST({f.watermark} AS DATE)").fetchall()          # a constant over a table without rows
+                self.cache[k] = as_date(rows[0][0])
         return self.cache[k]
 
     def table(self, physical: str) -> list[dict]:
@@ -464,7 +466,8 @@ class Data:
                 groups: dict[Any, list] = {}
                 at_ = placed(self, f, raw)
                 for r in raw:
-                    groups.setdefault(r[f.end], []).append(r)
+                    if r[f.end] is not None:         # a row without a value of the key is of no key: no row comes after it
+                        groups.setdefault(r[f.end], []).append(r)
                 to: dict[int, Any] = {}
                 for rs in groups.values():
                     rs.sort(key=lambda r: at_[r["__rid"]])

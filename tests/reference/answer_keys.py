@@ -75,7 +75,10 @@ class AnswerKeys:
         past = self.filled() != self.period
         last = {j: min(self.as_of, self.period[1]) if past and self.by[j] in GRAINS else self.as_of for j in cal}
         fine = self.clocks()                # an hour is of its day: after as_of when the day is
-        return {k for k in keys if any(k[j] is not None and k[j] > last[j] for j in cal) or any(k[j] is not None and k[j].date() > self.as_of for j in fine)}
+        keys = list(keys)
+        end = min(self.as_of, self.period[1]) if past else self.as_of
+        two = [j for j, d in enumerate(self.names()) if j >= len(self.by) and d in GRAINS]          # the month a year and its number tell
+        return {k for k, told in zip(keys, self.with_told(keys)) if any(told[j] is not None and told[j] > end for j in two)} | {k for k in keys if any(k[j] is not None and k[j] > last[j] for j in cal) or any(k[j] is not None and k[j].date() > self.as_of for j in fine)}
 
     def cells_lived_by(self, nodes: list) -> dt.date:
         """The day the cells of a triangle are lived by: as_of, or, when every fact that makes its cells (those of the

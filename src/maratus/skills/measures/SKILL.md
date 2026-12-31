@@ -86,6 +86,7 @@ the number means to the reader; leave out the rest.
 
 - **NO_LINK, AFTER_AS_OF, NO_ROWS**: a column is empty because it cannot be counted this way, not because it is zero. Never report it as 0.
 - **PERIOD_NOT_OVER**: this month so far is set against the same days of the month before (`@shift(-1, month)`), never against a whole month.
+- **PERIOD_CUTS_TOO, ORPHANS_IN_DATA**: rows the question may mean are left out. Ask again without `period`, or say what is missing.
 - **PARTLY_LIVED, DATA_ENDS**: the last rows are unfinished: leave them out, or give them with the day they count up to. Never call that a rise or a fall.
 - **WITHIN_NOISE**: the change may be chance. Say "no change that can be told from noise", not "rose by 2 %".
 - **SHARE_ABOVE_ONE, UNITS_MIXED, MANY_VALUES**: the rows do not mean what a reader would assume; say it.

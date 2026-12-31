@@ -2,6 +2,8 @@
 
 Rollups: the sums of a day kept, and read where they give the numbers of the rows. [Back to the README](../README.md).
 
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
+
 On large facts the sums and counts of a day are added up again by every query. A **rollup** keeps them, per day and
 per value of some dimensions; the engine reads it wherever it gives the numbers of the rows, and the rows elsewhere,
 in the same one statement. The library writes the SELECT that fills it and reads it; dbt, an orchestrator or a script

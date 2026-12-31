@@ -10,6 +10,7 @@ import time
 import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import Context
 from importlib import metadata
 from pathlib import Path
 from typing import Any, Self
@@ -17,20 +18,23 @@ from typing import Any, Self
 from .. import data_profile
 from ..binds import Binds, Misfit, fault
 from ..cache import Cache
-from ..compiler import AS_OF_COMMENT, Compiled
+from ..compiler import AS_OF_COMMENT, Compiled, rollup_built
 from ..data_profile import Profile, fitted, read_profile, relations, sizes_now
 from ..derived import relation
 from ..dialect import DialectLike
 from ..dialect import dialect as get_dialect
 from ..errors import ModelWarning, QueryError
 from ..join_types import joined_tables
+from ..kept import Built, doubted, kept, repeating, said_once, untold
 from ..model import Model, ModelError, build, load
 from ..model.load import load_text
 from ..model.private import every_name, names_one
 from ..model.sources import relation as physical_relation
 from ..noise_range import signed
+from ..number_kinds import with_numbers
 from ..one_row import with_repeats
 from ..profile_catalog import database
+from ..quack import opened
 from ..request import entity_of, with_entity
 from ..rollup_days import partition_days
 from ..table_stamps import changed, stamps
@@ -70,7 +74,7 @@ class EngineCore:
                              "its YAML file, Engine.from_text(text) for YAML text")
         self.model, self.tables, self.dialect = model, dict(tables or {}), get_dialect(dialect)
         self._given, self._seconds, self._renewed, self._now = model, profile_seconds, -math.inf, False
-        self.con = _duckdb().connect(str(con), read_only=True) if isinstance(con, (str, Path)) else con
+        self.con = _opened(con) if isinstance(con, (str, Path)) else con
         if self.dialect.name == "duckdb":
             version = _duckdb_version(self.con)
             if self.con is not None and version is not None and (m := re.match(r"v?(\d+)\.(\d+)", version)) and (int(m[1]), int(m[2])) < (1, 5):
@@ -100,21 +104,26 @@ class EngineCore:
         model = self.model = self._given
         self.profile: Profile | None = profile
         if profile is not None:         # a table whose key the profile found to repeat is read one row per key from here on
-            model = self.model = with_repeats(model, profile.repeats(), profile.types, self.dialect.name, profile.compared, profile.unsure())
+            model = with_repeats(model, profile.repeats(), profile.types, self.dialect.name, profile.compared, profile.unsure())
+            model = self.model = with_numbers(model, profile.types, self.dialect.name)
         self._ranged = signed(model, profile)      # the sums the profile found never negative marked so: their intervals kept at 0 or above
 
     def _loaded(self, profile: Profile, con: Any = None) -> dict[str, str]:
-        """The tables joined by their key that were written to since the profile read them, each with why: one statement over the catalog."""
+        """The tables that were written to since the profile read them, each with why: one statement over the catalog. Of one that has no stamp only a key
+        joined by is taken for old, after a day: a note of a fact's rows says that it is the profile's."""
         con = con if con is not None else self.con
         if con is None or not profile.stamps and not profile.read_at:
             return {}
-        read = {t: r for t, r in relations(self.model, joined_tables(self.model), dict(profile.relations)).items() if t not in profile.enforced and self._rel(t) == r}
-        now = stamps(self.dialect.name, read, lambda sql: self._rows(sql, con, quiet=True))
-        return changed(dict(profile.stamps), profile.read_at, now, [t for t in read if self.model.inputs(t) is None])
+        were, joined = dict(profile.relations), joined_tables(self.model)
+        read = {t: r for t, r in relations(self.model, {*joined, *were}, were).items() if self._rel(t) == r}
+        then, now = dict(profile.stamps), stamps(self.dialect.name, read, lambda sql: self._rows(sql, con, quiet=True))
+        keyed = relations(self.model, joined, were)
+        return changed(then, profile.read_at, now, [t for t in read if self.model.inputs(t) is None and (t in then and t in now or t in keyed and t not in profile.enforced)])
 
     def as_loaded(self, con: Any = None) -> Self:
         """The engine for one answer on the data as it is now: itself, or a copy that no longer trusts the check of a table written to since, whose key it
-        reads as one nobody checked: one row per key, the same number whatever was loaded, with KEYS_NOT_CHECKED (table_stamps.py)."""
+        reads as one nobody checked: one row per key, the same number whatever was loaded, with KEYS_NOT_CHECKED (table_stamps.py). Nor does it say of such a
+        table what the profile read: up to which day its data goes, its values, its rows without a date (PROFILE_NOT_CHECKED)."""
         if self._now or (p := self.profile) is None:
             return self
         if not (since := self._loaded(p, con) if self.cache is None or con is not None else self.cache.once((p.read_at, p.stamps), lambda: self._loaded(p))):
@@ -125,7 +134,7 @@ class EngineCore:
         return out
 
     def renewed(self) -> Self:
-        """The engine a server that lives for days answers with next: itself, or, once a table joined by its key was written to, a copy with the data profile
+        """The engine a server that lives for days answers with next: itself, or, once a table of the model was written to, a copy with the data profile
         read again (its notes true again, its statements the plain ones); at most every RENEWED_AFTER seconds."""
         if self.as_loaded() is self or time.monotonic() - self._renewed < RENEWED_AFTER:
             return self
@@ -185,7 +194,7 @@ class EngineCore:
         engine, else read from the database (nothing without a connection): from the comments of their tables
         (`__as_of=2026-03-19`, rollup_comment_sql) in one query, and from the column `__as_of` of a table without one."""
         if self.rollups is not None or not (self.model.rollups or self.model.samples):
-            return self.rollups
+            return self.rollups if not self.rollups else self._trusted(self.rollups, con)
         con = con if con is not None else self.con
         if con is None:
             return None
@@ -193,6 +202,7 @@ class EngineCore:
         tables |= {n: self.tables.get(n, n) for s in self.model.samples.values() for n in s.tables}       # and of the stored samples
         said = self._comments([t for t in tables.values() if PLAIN_NAME.fullmatch(t)], con)
         out: dict[str, Any] = {}
+        once = {name: said_once(said.get(table, said.get(table.lower()))) for name, table in tables.items()}
         for name, table in tables.items():
             if (r := self.model.rollups.get(name)) is not None and r.partition:      # a day per month, in the column of its rows: a comment holds one
                 try:
@@ -209,6 +219,34 @@ class EngineCore:
             except Exception:  # noqa: BLE001 — no such table yet (any driver's error): not built, as Looker falls back to the base table
                 rows = []
             out[name] = rows[0][0] if rows else None
+        return self._trusted(out, con, once)
+
+    def _trusted(self, days: dict[str, Any], con: Any, said: dict[str, frozenset[str]] | None = None) -> Built:
+        """The rollups with what is thought of the keys each was built by, found when an answer comes to read one: nothing where every key was counted unique. `said`:
+        what the comment of each says it read one row per key; None: the days were given, so a comment is read when it is asked for."""
+        checks = self.profile.repeats() if self.profile is not None else None
+
+        def once(name: str) -> frozenset[str]:
+            if said is not None:
+                return said.get(name, frozenset())
+            table = self.tables.get(self.model.rollups[name].table, self.model.rollups[name].table)
+            at = con if con is not None else self.con
+            comments = self._comments([table], at) if at is not None and PLAIN_NAME.fullmatch(table) else {}
+            return said_once(comments.get(table, comments.get(table.lower())))
+
+        def read(name: str) -> frozenset[str]:          # apart from what the statement compiled now records
+            return Context().run(rollup_built, self.model, name, None, self.tables, self.dialect)[1]
+        if checks is None:
+            return Built(days, told=lambda name: untold(self.model, name, read(name), once(name), self._rel))
+        if not self.model.repeats and not any(checks.values()):
+            return Built(days)
+        return Built(days, lambda name: doubted(self.model, read(name), once(name), checks), lambda name: repeating(self.model, read(name)))
+
+    def _keeping(self) -> Self:
+        """The engine for a statement that is kept: each table it joins by its key read one row per key, whatever today's check says (kept.py)."""
+        out, p = copy.copy(self), self.profile
+        out.model = kept(self._given, self._rel, self.dialect.name, *(() if p is None else (p.repeats(), p.types, p.compared, p.enforced)))
+        out._ranged = signed(out.model, p)
         return out
 
     def _comments(self, names: list[str], con: Any) -> dict[str, str]:
@@ -316,6 +354,11 @@ def _duckdb_version(con: Any) -> str | None:
         return metadata.version("duckdb")
     except metadata.PackageNotFoundError:
         return None
+
+
+def _opened(con: str | Path) -> Any:
+    _duckdb()                                  # the message that tells to install it
+    return opened(con)
 
 
 def _duckdb() -> Any:

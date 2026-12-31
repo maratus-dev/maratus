@@ -31,7 +31,7 @@ MUTATIONS: tuple[Mutation, ...] = (
       "and (self.span(i) == self.q.period or (self.q.frame is not None and i.windowed)) and not (i.windowed and self.merged and self.q.frame is None))",
       "beside a window, a measure that lifts the period makes no group: who has no row in the window is left out", ("test_window_groups.py",)),
     M("window_of_days_ends_with_the_row", "windows", "resolve.py",
-      "grains = [per for per in self.model.measures[i.measure].pers if per in GRAINS]",
+      "grains = [per for per in self.model.measures[i.measure].pers if self.model.calendar.unit(per)]",
       "grains: list[str] = []",
       "a window in the formula of a nested measure per day ends on the row's last day: five late months in a row are never found", ("test_windows_per_period.py",)),
     M("window_of_days_ranked_with_the_row", "windows", "builder/trims.py",

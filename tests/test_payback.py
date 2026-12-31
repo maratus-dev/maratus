@@ -175,7 +175,7 @@ def test_a_payback_per_step_refuses_another_step_in_by_and_a_target_only(engine)
     raw = yaml.safe_load(MODEL.read_text(encoding="utf-8"))
     raw["measures"].update(PER_WEEK)
     e = Engine(build(raw))
-    with pytest.raises(QueryError, match="by life_month as well, it would go along life_month; leave life_month out of `by`"):
+    with pytest.raises(QueryError, match="by life_month as well, life_month and life_week cut each other; leave life_month out of `by`"):
         e.compile({"measures": ["payback_week"], "by": ["cohort_month", "life_month"], "as_of": "2026-06-30"})
     e.compile({"measures": ["payback_week"], "by": ["cohort_month", "life_week"], "as_of": "2026-06-30"})     # the same step: the formula's own
     raw["measures"]["cost_per_week"] = {"of": "cac@total(life_week)", "per": "life_week", "agg": "max"}

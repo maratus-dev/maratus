@@ -31,15 +31,17 @@ from .difference_pair import Difference
 from .errors import QueryError
 from .extend import resolve
 from .features_saved import Body, FeatureBody, compile_body, run_body, saved_body
+from .key_labels import labels_of
 from .model import Model, ModelError, build
 from .notes import Note
+from .quack import opened
 from .request_periods import asks_data, undated
 from .result import Result
 
 if TYPE_CHECKING:
     from . import Engine
 
-ENTRIES = ("measures", "dimensions", "modifiers", "facts", "tables", "funnels", "parameters")   # compared key by key of each entry
+ENTRIES = ("measures", "dimensions", "modifiers", "facts", "tables", "funnels", "parameters", "units")   # compared key by key of each entry
 IGNORED = ("name", "controls", "saved", "rollups", "samples")    # no number of a request read from the base tables depends on them
 TOLERANCE = 1e-9                                      # two values the same within this relative difference (sums in another order)
 FOLD = 40                                             # a difference of more rows is folded in the report
@@ -140,7 +142,8 @@ def model_diff(before: str | Path | dict[str, Any], after: str | Path | dict[str
             raise QueryError(f"model_diff: {name} is a saved request of the model; give the other requests other names")
         bodies[name] = [body, body]
     if isinstance(con, (str, Path)):
-        con = _duckdb().connect(str(con), read_only=True)
+        _duckdb()                              # the message that tells to install it
+        con = opened(con)
     engines = (_engine(models.ends[0], tables, con, d), _engine(models.ends[1], tables, con, d)) if con is not None else None
     days = _Days(tables, d, engines[0] if engines is not None else None)
     out = [_request(name, (b[0], b[1]), changes, models, tables, d, engines, days) for name, b in bodies.items()]
@@ -311,7 +314,7 @@ def _difference(measure: str, bodies: tuple[Any, Any], mine: tuple[Change, ...],
             continue
         b = _stacked(measure, grouping, steps, d, note)
         columns, rows, notes = difference_rows(b, engine._rows(b.sql))
-        return Result(columns, rows, notes, b.sql, b.keys, {"measure": measure}, None, None, b.flags, b.labels)
+        return Result(columns, rows, notes, b.sql, b.keys, {"measure": measure}, None, None, b.flags, labels_of(b.labels, b.label_rules, columns, rows))
     return (f"{len(mine)} differences of the model, at most {MAX_DIFFERENCES}: " + "; ".join(c.label for c in mine) if len(_by_entry(mine)) > MAX_DIFFERENCES
             else f"a model in between cannot answer the request: {note}")
 
@@ -349,7 +352,7 @@ def _stacked(measure: str, grouping: Sequence[Change], steps: list[tuple[Model, 
     seen += [note] if note is not None else []
     differences = tuple(Difference("key", f"model: {c.label}", None, None, ".".join(c.paths[0])) for c in grouping)
     return Decomposition(sql, first.keys, first.flags, differences, tuple(number[c.sql] for _, _, c in steps),
-                  tuple((_zero(m, q),) for m, q, _ in steps), (f"{measure} (before)", f"{measure} (after)"), tuple(seen), dict(first.labels))
+                  tuple((_zero(m, q),) for m, q, _ in steps), (f"{measure} (before)", f"{measure} (after)"), tuple(seen), dict(first.labels), label_rules=first.label_rules)
 
 
 def _plain(body: Body) -> Any:

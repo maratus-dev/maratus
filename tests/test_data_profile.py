@@ -65,7 +65,7 @@ def test_a_budget_of_0_reads_the_catalog_only(dirty, monkeypatch):
     assert p is not None and p.keys == () and not p.facts and not p.values and p.budget == 0
     assert dict(p.sizes)["orders"] == _one(dirty, "SELECT count(*) FROM orders")
     assert all("duckdb_" in sql or "current_database()" in sql or "current_setting(" in sql or sql.startswith("DESCRIBE ") for sql in sent), sent            # the catalog, and types: no row read
-    assert {u.kind for u in p.unchecked} == {"keys", "rows", "entities", "early", "values", "signs", "snapshots", "orphans", "intervals", "overlaps", "days", "dates", "totals", "sums"}
+    assert {u.kind for u in p.unchecked} == {"keys", "rows", "entities", "early", "values", "signs", "snapshots", "orphans", "intervals", "overlaps", "days", "dates", "totals", "sums", "order"}
     got = engine.run({"measures": ["revenue"], "by": ["channel"], "period": ["2026-02-01", "2026-02-28"]})
     codes = [n.code for n in got.notes]
     assert "KEYS_NOT_CHECKED" in codes and "profile_seconds=0" in next(n for n in got.notes if n.code == "KEYS_NOT_CHECKED")
@@ -126,7 +126,7 @@ def test_a_row_without_a_date_is_in_no_cohort_and_no_day_of_life():
     def asked(measure, **more):
         r = engine.run({"measures": [measure], "as_of": "2026-04-30", **more})
         return sum(row[r.columns.index(measure)] for row in r.rows), [str(n) for n in r.notes if n.code == "ROWS_WITHOUT_DATE"]
-    said = "1 row has no date (by the data profile): no cohort or day of life counts them"
+    said = "1 row has no date (by the data profile, over the whole history): no cohort or day of life counts them"
     for more in ({"by": ["cohort_month"]}, {"cohort": ["2026-01-01", "2026-01-31"]}, {"by": ["cohort_month", "life_month"]}):
         assert asked("sold", **more) == (130, [f"sales: {said}"]), more
     assert asked("sold@D30") == (130, [f"sales: {said}"]) and asked("billed@D30") == (130, [f"bills: {said}"])
@@ -178,11 +178,11 @@ def test_rows_without_a_date_or_an_entity(dirty):
     got = engine.run({"measures": ["revenue"], "period": ["2026-02-01", "2026-02-28"]})
     undated = _one(dirty, "SELECT count(*) FROM orders WHERE order_date IS NULL")
     assert [str(n) for n in got.notes if n.code == "ROWS_WITHOUT_DATE"] == [
-        f"orders: {undated} rows have no date (by the data profile): no period holds them, so the answer leaves them out"]
+        f"orders: {undated} rows have no date (by the data profile, over the whole history): no period holds them, so the answer leaves them out"]
     assert not [n for n in engine.run({"measures": ["revenue"]}).notes if n.code == "ROWS_WITHOUT_DATE"]
     got = engine.run({"measures": ["revenue@D7"], "by": ["cohort_month"], "as_of": "2026-05-31"})
     said = [str(n) for n in got.notes if n.code == "ROWS_WITHOUT_ENTITY"]
-    assert said == [("orders: 1 row has no customer_id and 2 rows have a customer_id that customers does not hold (by the data profile): "
+    assert said == [("orders: 1 row has no customer_id and 2 rows have a customer_id that customers does not hold (by the data profile, over the whole history): "
                     "no cohort, life window, trim or value per entity counts them")], got.notes
     assert not [n for n in engine.run({"measures": ["revenue"], "by": ["month"]}).notes if n.code == "ROWS_WITHOUT_ENTITY"]
 

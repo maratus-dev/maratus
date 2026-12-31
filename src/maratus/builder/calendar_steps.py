@@ -9,13 +9,12 @@ from typing import TYPE_CHECKING
 from sqlglot import exp
 
 from .. import sqltree as t
+from ..life_steps import MONTHS_IN
 from ..model import AgeUnit
 from ..sqltree import Piece
 
 if TYPE_CHECKING:
     from ..dialect import DuckDB
-
-MONTHS_IN: dict[AgeUnit, int] = {"month": 1, "quarter": 3, "year": 12}
 
 
 def period_t(unit: AgeUnit, day: Piece) -> exp.Expr:

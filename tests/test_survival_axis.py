@@ -210,3 +210,17 @@ def test_refused(con, change, words):
 def test_the_model_is_told_to_name_the_anchor(engine):
     with pytest.raises(QueryError, match="name signup_at in the model's entity.anchors"):
         engine.compile({"formulas": {"s": "survival(buyers)"}, "measures": ["s"], "by": ["cohort_month", "account_week"], "as_of": "2026-03-20"})
+
+
+def test_a_subtotal_that_adds_the_step_of_life_up_has_no_curve(con, backend):
+    """The curve goes along the weeks of life for each day of another axis; the subtotals of that axis's days have no step of life left. Empty with a note there, as where a level
+    keeps no axis; the whole request was refused, since the level's own statement looked for a curve along the day. One cohort, 3 opens in the week 0 of life and 1 in the week 1."""
+    people = [(1, D0, D0 + dt.timedelta(days=1)), (2, D0, D0)]
+    opened = [(1, D0 + dt.timedelta(days=n), 1.0) for n in (1, 2, 8)] + [(2, D0 + dt.timedelta(days=1), 1.0)]
+    engine = small(con, backend, people, opened, "su_")
+    q = {"measures": ["kept"], "formulas": {"kept": "survival(opens)"}, "by": ["cohort_day", "met_day", "life_week"], "as_of": "2026-03-31"}
+    alone = {tuple(r[:3]): r[3] for r in backend.query(engine.compile(q).sql)}
+    got = engine.compile({**q, "subtotals": True})
+    rows = backend.query(got.sql)
+    assert {tuple(r[:3]): r[3] for r in rows if not any(r[4:])} == alone and len(alone) > 2
+    assert {r[3] for r in rows if any(r[4:])} == {None} and [n.code for n in got.notes].count("CALC_NOT_IN_TOTALS") >= 1

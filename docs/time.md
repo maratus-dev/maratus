@@ -91,7 +91,8 @@ calendar:
 Their names are keys of `by` (with `cohort_` and `stage_`: `cohort_fiscal_quarter`, `stage_retail_month`), units of a
 relative `period` and of `@shift(n, unit)`, `@last(n, unit)` and `@to_date(unit)`, and `fill` writes a row for each of
 their periods. A key's value is the first day of its period, as `month`'s: the retail month of 10 April 2026 is
-2026-04-05. A fiscal quarter or year is shifted by 3 or 12 months; a retail week by 7 days; a retail year by
+2026-04-05. The answer names it too: `2026-02-01 FY2027-Q1`, `2026-05-10 2026 P04 W2` (`year_named: start` names the fiscal year
+from February 2026 FY2026; the NRF's names are the default of a retail one), and a filter takes the name. A fiscal quarter or year is shifted by 3 or 12 months; a retail week by 7 days; a retail year by
 position, the same day of the retail year before (364 or 371 days back, its last day when that year is shorter): this
 week against the same week last year. A shift or a rolling window by retail months and quarters (4 or 5 weeks, 13 or
 14) is refused. A unit of a calendar the model has not (`fiscal_quarter` without `fiscal_year_start`) is refused with

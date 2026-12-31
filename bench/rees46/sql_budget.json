@@ -1,0 +1,27 @@
+{
+  "statements": {
+    "rees46: abandoned_carts_january": {"duckdb": [2913, 6, {"events": 3}], "postgres": [3162, 7, {"events": 3}], "clickhouse": [3347, 5, {"events": 3}]},
+    "rees46: buyers_by_month_and_in_all_months": {"duckdb": [1620, 5, {"purchases": 1}], "postgres": [2015, 6, {"purchases": 2}], "clickhouse": [2428, 6, {"purchases": 2}]},
+    "rees46: buyers_of_7_days_and_revenue_to_date_by_day_of_february": {"duckdb": [6865, 6, {"purchases": 1}], "postgres": [7087, 6, {"purchases": 1}], "clickhouse": [8589, 5, {"purchases": 1}]},
+    "rees46: cohort_triangle_conversion_and_revenue_by_month_of_life": {"duckdb": [5153, 11, {"purchases": 1, "users": 2}], "postgres": [6082, 11, {"purchases": 1, "users": 2}], "clickhouse": [7083, 10, {"numbers": 1, "purchases": 1, "users": 2}]},
+    "rees46: cohorts_1_of_buyers_trimmed": {"duckdb": [2878, 8, {"purchases": 1, "users": 2}], "postgres": [3285, 8, {"purchases": 1, "users": 2}], "clickhouse": [4016, 7, {"purchases": 1, "users": 2}]},
+    "rees46: cohorts_first_7_days": {"duckdb": [2411, 6, {"purchases": 1, "users": 2}], "postgres": [2624, 6, {"purchases": 1, "users": 2}], "clickhouse": [2948, 5, {"purchases": 1, "users": 2}]},
+    "rees46: conversion_on_day_7_weekly_cohorts_of_nov_dec": {"duckdb": [3177, 7, {"purchases": 1, "users": 2}], "postgres": [3438, 7, {"purchases": 1, "users": 2}], "clickhouse": [3750, 6, {"purchases": 1, "users": 2}]},
+    "rees46: electronics_in_the_first_30_days_by_the_first_category_seen": {"duckdb": [1808, 3, {"products": 2, "purchases": 1, "users": 1}], "postgres": [1821, 3, {"products": 2, "purchases": 1, "users": 1}], "clickhouse": [1647, 3, {"products": 2, "purchases": 1, "users": 1}]},
+    "rees46: electronics_visitors_by_the_first_brand_seen_february": {"duckdb": [1460, 3, {"events": 1, "products": 2, "users": 1}], "postgres": [1460, 3, {"events": 1, "products": 2, "users": 1}], "clickhouse": [1159, 3, {"events": 1, "products": 2, "users": 1}]},
+    "rees46: funnel_by_category_january": {"duckdb": [1485, 5, {"events": 1, "products": 1}], "postgres": [1659, 5, {"events": 1, "products": 1}], "clickhouse": [1530, 4, {"events": 1, "products": 1}]},
+    "rees46: funnel_january": {"duckdb": [2271, 4, {"events": 1}], "postgres": [2283, 4, {"events": 1}], "clickhouse": [1848, 4, {"events": 1}]},
+    "rees46: funnel_same_product_january": {"duckdb": [2375, 4, {"events": 1}], "postgres": [2387, 4, {"events": 1}], "clickhouse": [2075, 4, {"events": 1}]},
+    "rees46: funnel_straight_january": {"duckdb": [3504, 4, {"events": 1}], "postgres": [3671, 4, {"events": 1}], "clickhouse": [4092, 4, {"events": 1}]},
+    "rees46: median_order_by_month": {"duckdb": [1546, 5, {"purchases": 1}], "postgres": [1755, 5, {"purchases": 1}], "clickhouse": [2127, 4, {"purchases": 1}]},
+    "rees46: orders_by_month": {"duckdb": [1024, 3, {"purchases": 1}], "postgres": [1050, 3, {"purchases": 1}], "clickhouse": [1276, 3, {"purchases": 1}]},
+    "rees46: repeat_buyers_of_30_days_by_cohort": {"duckdb": [3006, 5, {"purchases": 2, "users": 3}], "postgres": [3246, 6, {"purchases": 2, "users": 3}], "clickhouse": [3343, 4, {"purchases": 2, "users": 3}]},
+    "rees46: retention_day_30_or_later": {"duckdb": [2196, 6, {"purchases": 1, "users": 2}], "postgres": [2383, 6, {"purchases": 1, "users": 2}], "clickhouse": [2515, 5, {"purchases": 1, "users": 2}]},
+    "rees46: revenue_against_the_previous_month": {"duckdb": [2561, 7, {"purchases": 1}], "postgres": [2684, 7, {"purchases": 1}], "clickhouse": [3356, 6, {"purchases": 1}]},
+    "rees46: revenue_of_new_and_returning_users_by_month": {"duckdb": [1099, 3, {"purchases": 1, "users": 1}], "postgres": [1099, 3, {"purchases": 1, "users": 1}], "clickhouse": [1362, 3, {"purchases": 1, "users": 1}]},
+    "rees46: revenue_without_two_brands_categories_a_to_c_february": {"duckdb": [1270, 3, {"products": 1, "purchases": 1}], "postgres": [1270, 3, {"products": 1, "purchases": 1}], "clickhouse": [1391, 3, {"products": 1, "purchases": 1}]},
+    "rees46: samsung_category_share_and_all_brands_january": {"duckdb": [1896, 6, {"products": 1, "purchases": 1}], "postgres": [1996, 6, {"products": 1, "purchases": 1}], "clickhouse": [2317, 6, {"products": 1, "purchases": 1}]},
+    "rees46: share_of_apple_in_revenue": {"duckdb": [1761, 5, {"products": 1, "purchases": 1}], "postgres": [1717, 5, {"products": 1, "purchases": 1}], "clickhouse": [1889, 4, {"products": 1, "purchases": 1}]},
+    "rees46: users_who_came_for_electronics": {"duckdb": [2901, 6, {"products": 2, "purchases": 1, "users": 2}], "postgres": [3088, 6, {"products": 2, "purchases": 1, "users": 2}], "clickhouse": [2926, 5, {"products": 2, "purchases": 1, "users": 2}]}
+  }
+}

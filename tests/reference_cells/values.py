@@ -20,29 +20,42 @@ class Allowed:
     every: bool = False
     above: Any = None
     below: Any = None
-    prefix: tuple[str, ...] | None = None
+    letters: tuple[tuple[str, tuple[str, ...], bool], ...] = ()       # (word, texts, case as written): starts_with, ends_with, contains; in, not whatever the case
+
+
+def _letters(spec: dict[str, Any]) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
+    cased = spec.get("case_sensitive", True)
+    words = ("starts_with", "ends_with", "contains") if cased else ("in", "not", "starts_with", "ends_with", "contains")
+    return tuple((w, (spec[w],) if isinstance(spec[w], str) else tuple(spec[w]), cased) for w in words if w in spec)
 
 
 def _allowed(spec: Any) -> Allowed:
     if isinstance(spec, Allowed):
         return spec
     if hasattr(spec, "one_of") and hasattr(spec, "every"):          # the engine's Allowed (a model modifier)
-        return Allowed(spec.one_of, spec.none_of, spec.between, spec.empty, bool(spec.every), spec.above, spec.below, spec.prefix)
+        return Allowed(spec.one_of, spec.none_of, spec.between, spec.empty, bool(spec.every), spec.above, spec.below, tuple((m.word, m.texts, m.cased) for m in spec.texts))
     if isinstance(spec, (list, tuple)):
         return Allowed(one_of=tuple(spec))
     if isinstance(spec, dict):
+        listed = spec.get("case_sensitive", True)
         return Allowed(
-            one_of=tuple(spec["in"]) if "in" in spec else None,
-            none_of=tuple(spec["not"]) if "not" in spec else None,
-            between=tuple(spec["between"]) if "between" in spec else None,
+            one_of=tuple(spec["in"]) if "in" in spec and listed else None,
+            none_of=tuple(spec["not"]) if "not" in spec and listed else None,
+            between=tuple(spec["between"]) if "between" in spec else (spec.get("gte"), spec.get("lte")) if "gte" in spec or "lte" in spec else None,
             empty=spec.get("empty"),
             every=bool(spec.get("every", False)),
             above=spec.get("gt"),
             below=spec.get("lt"),
-            prefix=(spec["starts_with"],) if isinstance(spec.get("starts_with"), str) else
-            (tuple(spec["starts_with"]) if "starts_with" in spec else None),
+            letters=_letters(spec),
         )
     return Allowed(one_of=(spec,))
+
+
+def _reads(word: str, v: Any, texts: tuple[str, ...]) -> bool:
+    if not isinstance(v, str):
+        return word == "not" and v is None
+    found = {"in": v in texts, "not": v not in texts, "starts_with": v.startswith(texts), "ends_with": v.endswith(texts), "contains": any(x in v for x in texts)}
+    return found[word]
 
 
 def _passes(a: Allowed, v: Any) -> bool:
@@ -62,7 +75,7 @@ def _passes(a: Allowed, v: Any) -> bool:
         return False
     if a.below is not None and (v is None or not v < a.below):
         return False
-    if a.prefix is not None and (not isinstance(v, str) or not any(v.startswith(p) for p in a.prefix)):
+    if not all(_reads(word, v if cased or not isinstance(v, str) else v.lower(), texts if cased else tuple(x.lower() for x in texts)) for word, texts, cased in a.letters):
         return False
     if a.empty is True and v is not None:
         return False
@@ -84,7 +97,7 @@ def _convert_allowed(a: Allowed, date_dim: bool) -> Allowed:
         tuple(c(v) for v in a.one_of) if a.one_of is not None else None,
         tuple(c(v) for v in a.none_of) if a.none_of is not None else None,
         (c(a.between[0]), c(a.between[1])) if a.between is not None else None,
-        a.empty, a.every, c(a.above), c(a.below), a.prefix,
+        a.empty, a.every, c(a.above), c(a.below), a.letters,
     )
 
 

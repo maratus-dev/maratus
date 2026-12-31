@@ -74,7 +74,7 @@ engine.show({"measures": ["repeat_share", "arpu@D30@repeat_d7"], "by": ["cohort_
   Power BI); `{width: 50, from: -25}` starts the edges at -25 (-25, 25, 75, ...: round(revenue / 50)), a
   value below `from` in the bin minus infinity.
 - `bins` puts a number column into bins as well, not only a dimension from a measure, and listed edges may carry
-  `labels`, written or made (`integer`: 0-9, 10-99, 100+; `interval`: `[0, 10)`, `>=100`): `age_band: {table:
+  `labels`, written or made (`integer`: 0-9, 10-99, 100+; `interval`: `[0, 10)`, `>=100`; made for bins of one width too, `0-499`): `age_band: {table:
   customers, expr: age, bins: [0, 25, 45, 65], labels: integer}`.
 
 **Groups by quantiles**, computed from the data: `spent_quarter: {measure: revenue, bins: {quantiles: 4}}` puts each

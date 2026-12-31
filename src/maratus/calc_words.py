@@ -38,14 +38,14 @@ class CalcCall:
     windows), complete(x) (whether the row's cohorts have all lived them: a flag), survival(x) or survival(x, n) (the
     Kaplan-Meier curve along the steps of life over the cohorts that have lived each step), projected(x) (x, and in the
     cells of the triangle not lived yet the chain-ladder estimate), shrunk(x, n) (the rate x / n pulled towards the rate of
-    the rows beside it, beta-binomial empirical Bayes; keys after n: the rows of each of their values), elapsed(key) or
+    the rows beside it, beta-binomial empirical Bayes; keys after n: the rows of each of their values, `all`: every row), elapsed(key) or
     elapsed(x, key) (the share of the row's period of that calendar key gone by as_of: evenly by its days, or by x's
     profile a year back; x is then the profile to date and `target` over the whole period, formula._profiles), streak(c) (for how many periods in a row up to this one the
     condition c holds) and current_streak(c) (the same at the last whole period, in every row)."""
     kind: Calc
     x: exp.Expr
     target: exp.Expr | None = None              # payback's target, average's weight, survival's number at the start, shrunk's n
-    within: tuple[str, ...] | None = None       # the keys named; None: the default (rank: the date or step it goes along; the others: every other key); (): none, every row (rank's all)
+    within: tuple[str, ...] | None = None       # the keys named; None: the default (rank: the date or step it goes along; the others: every other key); (): none, every row (`all` of rank and shrunk)
     steps: int = 1                              # previous, next: how many rows away
     levels: bool = False                        # rank: among the rows of every level of subtotals and totals at once (SQL's rank over a ROLLUP)
     forecast: Forecast | None = None            # forecast(x, n, method, ...), forecast_low, forecast_high (calcs_forecast.py)
@@ -85,6 +85,15 @@ def _keys(args: list[exp.Expr]) -> tuple[str, ...] | None:
     return tuple(k.name for k in args)
 
 
+def _rows_of(call: str, does: str, keys: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The keys a rank or a shrunk rate stays within: none of them for `all` (every row of the answer), None when it names none (its own default)."""
+    if ALL_ROWS not in keys:
+        return keys or None
+    if len(keys) > 1:
+        raise BadFormula(f"{call}, {', '.join(keys)}): `{ALL_ROWS}` {does} over every row of the answer, a key within each of its values: name one or the other")
+    return ()
+
+
 def _steps(arg: exp.Expr) -> int | None:
     """n of previous(x, n): a whole number from 1."""
     if isinstance(arg, exp.Literal) and not arg.is_string and arg.this.isdigit() and 1 <= int(arg.this) <= MAX_STEPS:
@@ -102,12 +111,7 @@ def _calc(node: exp.Expr) -> CalcCall | None:
         args = node.expressions[1:]
         levels = bool(args) and isinstance(args[-1], exp.Column) and not args[-1].table and args[-1].name == ALL_LEVELS
         keys = _keys(args[:-1] if levels else args)
-        if keys is not None and ALL_ROWS in keys:
-            if len(keys) > 1:
-                raise BadFormula(f"rank(x, {', '.join(keys)}): `{ALL_ROWS}` ranks over every row of the answer, a key within each of its values: "
-                                 f"name one or the other")
-            return CalcCall("rank", node.expressions[0], within=(), levels=levels)
-        return None if keys is None else CalcCall("rank", node.expressions[0], within=keys or None, levels=levels)
+        return None if keys is None else CalcCall("rank", node.expressions[0], within=_rows_of("rank(x", "ranks", keys), levels=levels)
     if not isinstance(node, exp.Anonymous) or not node.expressions:
         return None
     name, args = node.name.lower(), node.expressions[1:]
@@ -136,7 +140,7 @@ def _calc(node: exp.Expr) -> CalcCall | None:
             return _band(name, node.expressions[0], args)
         case "shrunk":
             keys = _keys(args[1:]) if args else None
-            return None if keys is None else CalcCall("shrunk", node.expressions[0], args[0], within=keys or None)
+            return None if keys is None else CalcCall("shrunk", node.expressions[0], args[0], within=_rows_of("shrunk(x, n", "pools", keys))
         case "running" | "first" | "previous" | "next":
             steps = 1
             if name in ("previous", "next") and args and isinstance(args[0], exp.Literal):

@@ -9,8 +9,9 @@ from sqlglot import exp
 from .. import sqltree as t
 from ..dates import _coarser, _end, _move, _next_start, _start
 from ..formula import dimensions_of
+from ..kept import Built
 from ..model import (
-    GRAINS,
+    DAYS_IN,
     LIFECYCLE,
     PART_OF,
     UNIT_OF,
@@ -20,6 +21,7 @@ from ..model import (
 from ..model.over import with_as_of
 from ..model.params import reads
 from ..model.zones import built_zone
+from ..recorded import record
 from ..request import Query, RollupUse, RollupVerdict, chosen
 from ..resolve import Inst, _show
 from ..sqltree import Piece
@@ -449,10 +451,12 @@ class _Rollups(_RollupKeys):
         order = list(self.m.rollups)
 
         def size(r: Rollup) -> tuple[bool, int, int, int]:
-            return r.cohort, -GRAINS.index(r.grain), len(r.dimensions), order.index(r.name)
+            return r.cohort, -DAYS_IN[r.grain], len(r.dimensions), order.index(r.name)
         for i in [*insts, *ranking]:
             held = sorted((r for r in self.m.rollups.values() if i.measure in r.measures), key=size)
-            why = {r.name: self.misfit(i, r) or ("it ranks the outliers of a trim, which reads the rows" if i in ranking else None) for r in held}
+            built = self.built if isinstance(self.built, Built) else None
+            why = {r.name: self.misfit(i, r) or ("it ranks the outliers of a trim, which reads the rows" if i in ranking else None)
+                   or (built.doubt(r.name) if built is not None and built.get(r.name) is not None else None) for r in held}
             fit = [r for r in held if why[r.name] is None]
             fresh = [r for r in fit if self.fresh(i, r)]
             late = sorted(((day, r) for r in fit if self.unions(i, r) and (day := self.held_to(i, r)) is not None),
@@ -460,6 +464,8 @@ class _Rollups(_RollupKeys):
             read = fresh[0] if fresh else late[0][1] if late else None
             if read is not None:
                 self.rolled[i] = read
+                for table in built.told(read.name) if built is not None else ():
+                    record(table)            # what is said of its keys is said of the rollup's
             if late and not fresh:
                 self.lambdas[i] = late[0][0]
             for r in held:

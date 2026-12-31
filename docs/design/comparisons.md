@@ -206,4 +206,40 @@ requests agree now. What had to be decided:
 9. A row is empty when `period` (or `cohort`, for a life window) starts after the last day known, as it was when it
    starts after as_of; a funnel is empty in a row after its fact's last day, as every other measure (it read 0).
 
+## 6. A shift with no days to move
+
+`revenue@relative_change(-1, month)` by country, without `period`, was 0.0 for every country and no note said why: both sides are every row up to
+as_of, and the shift leaves out only the rows of the last month before as_of, of which data that ended earlier has none.
+By the month column of a joined table of dates February stood beside itself: a dimension is read from the row's own date.
+
+| tool | no date in the question | a column of the table of dates |
+|---|---|---|
+| DAX | `DATEADD` moves "the dates in the current context": with none chosen, all the dates of the table, "only dates that exist in the dates column"; the change is 0 where the table goes on after the data | the table is the calendar: its month is moved as the date is |
+| MetricFlow | "You must include the `metric_time` dimension when querying a derived metric with an offset window" | a dimension like any other, not moved |
+| Cube | a `time_shift` moves the time dimension of the query | a cube with `calendar: true` says how its own columns move |
+
+Refused or said? A refusal, as MetricFlow's, is taken by the request alone, and the request does not tell the wrong answers from the right ones:
+
+| request, as of 20 March | the answer |
+|---|---|
+| `revenue@delta(-1, month)` by country, data up to yesterday | what the last month added to each country's total: 240 - 150 = 90, right |
+| the same, data that ended on 9 May, as of 30 December | 0: nothing was added since, and the reader takes it for month over month |
+| `@shift(-1, month)` of a dimension's measure (docs/dimensions.md) | the customer as it was a month ago: right, and used so |
+| a state, `@last(7, day)`, `@to_date(month)`, `@after(d)` | read on days of their own, which the shift moves: right |
+
+Decisions:
+
+1. No refusal, for `@delta` and `@relative_change` as for `@shift`: an answer that is right would go with the wrong one, and which it is hangs on where the
+   data ends, so a saved request would be refused on some days and answered on others. The note `COMPARE_SAME` says it: "a comparison that is always 0" is what it meant already.
+2. Said when the data makes it true: the latest row of the fact (the data profile), moved, is not after as_of; over a life window the latest cohort, moved, has lived the
+   window. A shift ahead leaves nothing out whatever the data. Not from the numbers: `buyers@delta(-1, month)` is a true 0 where every buyer of March had bought before. The numbers only
+   take the note back (a comparison that is not 0: rows were loaded after the profile was read), and stand in where no profile read the fact: 0 in every row, said with what was compared.
+3. A column told by the row's own date: `date` of the fact is the key it is joined by, or is read in the dimension's expression. Said when its values in the answer are times that do not come back
+   (dates, 2026-03, 2026), two of them or more. A holiday or a season, or one quarter that holds both months, has both sides in its row: March's holidays against February's is the question asked. A filter
+   on such a column is said when it starts after the first day the shift reads.
+4. The cohort over a life window (`arpu@D7@delta(-1, month)` with `cohort`, or by `cohort_month`) is the same case: the shift moves `period` and keeps the cohort (SEMANTICS section 4).
+5. The total row beside a calendar key has no days either: `@relative_change` is 0 there. Its `@delta` is 0 as the sum of the rows is, and is not said.
+
+A model that declares its table of dates (Cube's `calendar: true`, DAX's date table) could have its columns moved; that is a calendar of the model, not a note.
+
 *Where this page names a music service without a source, it is a dataset that is not published here: its numbers cannot be counted again from this repository.*

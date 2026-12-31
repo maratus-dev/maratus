@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 AREAS = ("filters", "conditions", "facts", "cohorts", "windows", "trims", "states", "lookups", "funnels", "statement", "calcs",
-         "survival", "resolve", "dialect", "samples", "noise", "change", "fits", "features", "clock", "row_zones", "joined", "chart", "warnings")
+         "survival", "resolve", "dialect", "samples", "noise", "change", "fits", "features", "clock", "row_zones", "joined", "chart", "warnings", "pgwire", "imports")
 
 CORE = ("test_engine.py", "test_differential.py")
 COHORTS = ("test_cohorts.py", "test_cohort_groups.py", "test_invariants.py")

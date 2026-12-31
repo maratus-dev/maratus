@@ -75,7 +75,7 @@ def date_key_values(name: str, day: dt.date, cal: Calendar) -> list[int | dt.dat
 def days_of(a: Allowed, unit: Unit, cal: Calendar) -> list[Span] | None:
     """The stretches of days whose period (a month) the filter allows, in order, those that follow each other as one; None where it lets in a row without
     a date, or all but some periods."""
-    if a.none_of is not None or a.empty is not None or a.prefix is not None or a.listed_in is not None or not all(isinstance(v, dt.date) for v in a.values()):
+    if a.none_of is not None or a.empty is not None or a.texts or a.listed_in is not None or not all(isinstance(v, dt.date) for v in a.values()):
         return None
     out: list[Span] = []
     for first in sorted(set(a.one_of)) if a.one_of is not None else [None]:

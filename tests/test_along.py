@@ -83,9 +83,35 @@ def test_a_restart_is_asked_by_name(values):
 
 def test_a_forecast_goes_along_the_months(answer):
     """The line through 60, 70, 80, 90: March 100, April 110, in the rows of 2026; two rows more, not two years of months."""
-    for by in (["month"], ["year", "month"]):
+    for by in (["month"], ["year", "month"], ["month", "month_of_year"], ["year", "month_of_year"], ["quarter", "month_of_year"]):
         got = answer("forecast(sales, 2, linear)", by)
         assert [r[-2] for r in got.rows] == pytest.approx([60, 70, 80, 90, 100, 110]) and [r[-1] for r in got.rows] == [False] * 4 + [True] * 2
+
+
+def test_a_forecast_beside_a_month_number(answer):
+    """By year and month number the rows to come are those by month: over New Year (read on 31 December, January and February are 70 each, as December), and in a period that
+    goes on to June (March 100, April 110, May and June nothing known: empty, in every measure). The days of a month the same way."""
+    got = answer("forecast(sales, 2, naive)", ["year", "month_of_year"], period=["2025-11-01", "2025-12-31"], as_of="2025-12-31")
+    assert [tuple(r) for r in got.rows] == [(dt.date(2025, 1, 1), 11, 60, False), (dt.date(2025, 1, 1), 12, 70, False), (dt.date(2026, 1, 1), 1, 70, True), (dt.date(2026, 1, 1), 2, 70, True)]
+    half = {"measures": ["sales", "f"], "period": ["2025-11-01", "2026-06-30"]}
+    for by in (["month"], ["year", "month_of_year"]):
+        rows = answer("forecast(sales, 2, linear)", by, **half).rows
+        assert [r[-3] for r in rows] == [60, 70, 80, 90, None, None, None, None]
+        assert [r[-2] for r in rows] == [pytest.approx(v) for v in (60, 70, 80, 90, 100, 110)] + [None, None]
+    days = answer("forecast(sales, 3, naive)", ["month", "day_of_month"], period=["2026-02-01", "2026-02-20"], as_of="2026-02-27")
+    assert [r[1] for r in days.rows if r[-1]] == [21, 22, 23] and [r[-2] for r in days.rows if r[-1]] == [50] * 3
+
+
+def test_a_month_two_keys_tell_is_after_as_of_too():
+    """Beside a plan known ahead (March 5, April 7) the sales of March are not known on 28 February: empty by year and month number, as by month (they were 0)."""
+    own = duckdb.connect()
+    own.execute(DATA)
+    own.execute("CREATE TABLE plan AS SELECT * FROM (VALUES (DATE '2026-02-01', 90), (DATE '2026-03-01', 5), (DATE '2026-04-01', 7)) v(day, amount)")
+    m = build({**MODEL, "facts": {**MODEL["facts"], "plan": {"table": "plan", "date": "day", "ahead": True}},
+               "measures": {**MODEL["measures"], "planned": {"fact": "plan", "agg": "sum", "expr": "amount"}}})
+    for by in (["month"], ["year", "month_of_year"]):
+        req = {"measures": ["sales", "planned"], "by": by, "period": ["2026-01-01", "2026-04-30"], "as_of": "2026-02-28"}
+        assert [r[-2:] for r in Engine(m, con=own).run(req).rows] == [(80, 0), (90, 90), (None, 5), (None, 7)] == [tuple(r[-2:]) for r in Evaluator(m, own, Data(m, own)).answer(req)]
 
 
 def test_other_keys_stay_series_and_levels_too(answer):
@@ -155,6 +181,15 @@ def test_days_named_by_two_or_three_keys(answer):
     assert sorted(map(str, days["day_of_week"])) == sorted(map(str, days["day_of_month"])) and len(days["day_of_week"]) == 120
 
 
+def test_a_day_two_keys_tell_has_no_day_a_month_before(answer):
+    """In March the 29th, 30th and 31st have no day in February: empty by month and day of the month, as by day (0 there said that nothing was sold). 10 and 20 March show 40 and 50."""
+    span = {"period": ["2026-03-01", "2026-03-31"], "as_of": "2026-04-30"}
+    for by in (["day"], ["month", "day_of_month"], ["year", "month_of_year", "day_of_month"], ["week", "day_of_week"]):
+        got = [r[-1] for r in sorted(answer("sales@shift(-1, month)", by, **span).rows)]
+        assert got == [0] * 9 + [40] + [0] * 9 + [50] + [0] * 8 + [None] * 3, by
+    assert [r[-1] for r in answer("sales@shift(-1, month)", ["day_of_month"], **span).rows][-3:] == [0] * 3, "a number of a day alone names no day"
+
+
 def test_a_part_that_names_no_period_is_another_key_and_said(answer):
     """Mondays of a month and Mondays of the next: 10 November and 10 February are the Monday and the Tuesday of two months; the answer says that each weekday is a series."""
     got = answer("running(sales)", ["month", "day_of_week"], fill=False)
@@ -167,7 +202,7 @@ def test_a_part_that_names_no_period_is_another_key_and_said(answer):
 
 @pytest.mark.parametrize(("formula", "by", "says"), [
     ("running(sales)", ["week", "month"], "cut each other"), ("zscore(sales, 2)", ["month", "week"], "zscore.*cut each other"),
-    ("forecast(sales, 1, naive)", ["month", "month_of_year"], "not filled"), ("forecast(sales, 1, naive)", ["year", "month_of_year"], "break down by month itself"), ("running(sales, month)", ["year", "month"], "goes along month"),
+    ("forecast(sales, 1, naive)", ["month", "day_of_week"], "leave day_of_week out"), ("forecast(sales, 1, naive)", ["year", "month_of_year", "day_of_week"], "leave day_of_week out"), ("running(sales, month)", ["year", "month"], "goes along month"),
     ("reached@last(2, month)", ["month"], "window"), ("reached", ["life_month"], "cut into steps")])
 def test_refused(answer, formula, by, says):
     with pytest.raises(QueryError, match=says):

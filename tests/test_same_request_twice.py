@@ -12,6 +12,7 @@ What is turned off, each by its name, because the rows it leaves out are left ou
 - filters_early: the request's filters in the CTE of the fact; without it each measure asks them of the rows it reads, as beside one with @ignore;
 - values_met, values_together: which values a dimension per value is counted for, and several of them by one GROUP BY;
 - months_first, days_first, spans_first: rows added up by the month, the day, the span before they meet a window, a month, a running total;
+- starts_less_ends: the exact numbers of a state added at the start and taken away at the end; without it added up in blocks of days, as doubles nobody told of;
 - one_sort: the nearest row that fits found in one sort; text_days: a bound asked of the text a date is made from;
 - total_beside, written_once: the total rows from the scan of the rows; equal CTEs written once.
 
@@ -45,10 +46,12 @@ from test_empty_time import ORDERED, PLANS
 from twice import compared, without
 
 from maratus import Engine, build, load, savings
+from maratus.number_kinds import with_numbers
 
-MODELS = {"diff": lambda: drawn.DIFF_MODEL, "marked": lambda: drawn.MARKED_MODEL, "gaps": lambda: drawn.GAPS_MODEL, "min_group": lambda: drawn.MIN_GROUP_MODEL,
+MODELS = {"diff": lambda: drawn.DIFF_MODEL, "marked": lambda: drawn.MARKED_MODEL, "gaps": lambda: drawn.GAPS_MODEL, "min_group": lambda: drawn.MIN_GROUP_MODEL, "told": lambda: with_numbers(drawn.DIFF_MODEL, TOLD, "duckdb"),
           "order": lambda: build(ORDERED), "months": lambda: build(months_of_text.MODEL),
           "examples/shop/model.yaml": lambda: load(compile_diff.ROOT / "examples/shop/model.yaml")}
+TOLD = [("subscriptions", "mrr", "INTEGER")]      # the types a data profile would tell of the numbers a state adds up
 AS_OF = "2026-04-30"         # of a request of the corpus that names no day: the day after the last of the shop's data but for a few rows
 
 
@@ -114,7 +117,7 @@ def moved_lives(draw):
     return req
 
 
-KINDS = {"any": [("diff", drawn.requests), ("marked", drawn.requests), ("gaps", drawn.gap_requests)],
+KINDS = {"any": [("diff", drawn.requests), ("told", drawn.requests), ("marked", drawn.requests), ("gaps", drawn.gap_requests)],
          "windows": [("diff", drawn.window_requests), ("marked", drawn.window_requests)],
          "lives": [("diff", drawn.triangle_requests)], "moved": [("diff", moved_lives), ("marked", moved_lives)],
          "nested": [("diff", drawn.nested_requests), ("diff", defined.define_requests)], "sampled": [("diff", drawn.sampled_requests)],
@@ -158,6 +161,7 @@ CHOSEN = {        # a request each saving changes the statement of
     "values_together": ("months", {"measures": ["moves"], "by": ["unit_moves", "unit_leavers"]}),
     "months_first": ("diff", {"measures": ["revenue@last(2, month)"], "by": ["month"]}),
     "spans_first": ("months", {"measures": ["counted"], "by": ["month"], "period": ["2026-01-01", "2026-03-31"]}),
+    "starts_less_ends": ("told", {"measures": ["mrr"], "by": ["month"]}),
     "one_sort": ("months", {"measures": ["back"], "by": ["unit"]}),
     "text_days": ("months", {"measures": ["heads"], "by": ["quarter"], "period": ["2025-01-01", "2026-03-31"]}),
     "total_beside": ("diff", {"measures": ["revenue"], "by": ["country"], "totals": True}),

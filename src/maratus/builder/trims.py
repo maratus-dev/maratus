@@ -9,7 +9,7 @@ from .. import sqltree as t
 from ..dialect_trees import STEADY_PLACES
 from ..errors import Conflict
 from ..model import Fact, Modifier
-from ..notes import Note
+from ..notes import Unranked
 from ..request_query import PER_ENTITY
 from ..resolve import Inst, _union, context
 from .core import _Core
@@ -77,7 +77,10 @@ class _Trims(_Core):
                     text = f"{what}: the {rows} are not ranked by {name}: they are kept, whole (`unranked: drop` on the trim leaves them out)"
                 case _:
                     text = f"{what}: the {rows} are not ranked by {name}: they are left out (`unranked: drop` on the trim)"
-            self.notes.append(Note("NOT_RANKED", text))
+            note = Unranked("NOT_RANKED", text)
+            note.fact, note.guests = fact, mod.per is None
+            self.not_ranked[name, fact] = note
+            self.notes.append(note)
 
     def _never_empty(self, f: Fact, mod: Modifier) -> bool:
         """Whether the model says that what the trim ranks is never empty on the fact's rows (`not_null` of the fact)."""

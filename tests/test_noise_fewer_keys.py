@@ -78,7 +78,7 @@ def test_the_bootstrap_of_a_share_of_all_and_a_median_of_all_by_hand(con, backen
 def test_no_interval_said_for_fewer_keys_any_more(con):
     """The note lists a measure @total with an interval; what is still without one keeps its reason."""
     r = Engine.from_file(MODEL, con=con).run({"measures": ["revenue@total", "median_order@last(2, month)"], "by": ["month"], **PERIOD, "intervals": True})
-    assert r.notes[0].endswith("revenue@total: with an interval; median_order@last(2, month): no interval (a window over dates of a quantile or a standard deviation)")
+    assert next(n for n in r.notes if n.code == "NOISE").endswith("revenue@total: with an interval; median_order@last(2, month): no interval (a window over dates of a quantile or a standard deviation)")
 
 
 def test_a_difference_of_a_share_of_all_pairs_each_customer_in_the_row_and_in_the_whole(con):

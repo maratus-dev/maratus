@@ -9,14 +9,17 @@ from typing import Any, Unpack, cast
 
 from .. import columnar
 from ..binds import fault, misfits_of
-from ..compiler import Compiled, Query, compile_query, rollup_comment_sql, rollup_sql
+from ..compiler import Compiled, Query, compile_query, rollup_commented, rollup_filled
 from ..data_notes import timeless
 from ..drill import compile_rows
 from ..errors import ModelMisfit, QueryError
 from ..experiments import read as experiment_read
+from ..kept import relied
+from ..key_labels import labels_of
 from ..nearest import Nearest, Refusal, nearest
 from ..notes import Note, as_dict
 from ..orphans import counted_joins, uncounted
+from ..quack import Served
 from ..recorded import recording
 from ..repeated import read_keyed
 from ..result import Result
@@ -45,10 +48,7 @@ class Answers(Noted):
         statement alone."""
         c = self.compile(query)
         unsure = [x for x in c.assumes if self.profile is None or x.rsplit(".", 1)[0] in self.profile.unsure()]
-        if not unsure:
-            return c.sql
-        return (f"/* relies on unique keys nobody checked: {', '.join(unsure)}. A value there twice counts the rows joined to it twice, and "
-                f"an engine made with a connection checks */\n{c.sql}")
+        return relied(unsure) + c.sql
 
     @short
     def nearest(self, request: Asked, **keys: Unpack[RequestKeys]) -> Nearest:
@@ -65,22 +65,22 @@ class Answers(Noted):
     def rollup_sql(self, name: str, as_of: Any = None, month: str | None = None) -> str:
         """The SELECT that fills the model's rollup `name`, built as of `as_of` (today minus the model's as_of_lag when
         not given): run it with CREATE TABLE ... AS, or as a dbt model, after every load."""
-        return rollup_sql(self.model, name, as_of, self.tables, self.dialect, month)
+        return rollup_filled(self._keeping().model, name, as_of, self.tables, self.dialect, month, self.profile.enforced if self.profile is not None else ())
 
     def rollup_comment_sql(self, name: str, as_of: Any = None) -> str:
         """The statement that writes the day the rollup `name` was built as of into its table's comment: run it after the
         table is built, and the engine reads the days of all rollups in one query instead of one per rollup."""
-        return rollup_comment_sql(self.model, name, as_of, self.tables, self.dialect)
+        return rollup_commented(self._keeping().model, name, as_of, self.tables, self.dialect)
 
     @as_loaded
     def _columnar(self, query: Asked, con: Any, kind: columnar.Kind) -> Any:
         """A columnar answer (df, pl, arrow, numpy) from DuckDB, with the notes `run` would give (columnar.py). An
-        experiment's answer is rewritten from its rows, so it is built from `run`'s."""
+        experiment's answer is rewritten from its rows, so it is built from `run`'s; so is one a server gives."""
         if self.dialect.name != "duckdb":
             raise ValueError(f"columnar answers come from DuckDB only; with {self.dialect.name} use run(...).df()")
         c = self.compile(query, con)
         con = con if con is not None else self.con
-        if c.experiment is not None:
+        if c.experiment is not None or isinstance(con, Served):          # DuckDB hands over rows alone from a server, no relation and no Arrow
             result = self._result(c, query, con)
             if kind == "numpy":
                 import numpy as np
@@ -135,8 +135,8 @@ class Answers(Noted):
         noted = tuple(noted_)
         if c.experiment is not None:     # an A/B test: the sample ratio check, the units in two variants, the lifts within the noise
             columns, rows, read = experiment_read(c.experiment, columns, rows)
-            noted = (*noted, *read)
-        result = Result(columns, rows, noted, sent, c.keys, _given(query), _dates(c), c.snapshot, c.flags, c.labels)
+            noted = (*noted, *(n for n in read if n not in noted))        # the units left out are counted beside the answer too: it may have no row
+        result = Result(columns, rows, noted, sent, c.keys, _given(query), _dates(c), c.snapshot, c.flags, labels_of(c.labels, c.label_rules, columns, rows))
         if key is not None and self.cache is not None:
             self.cache.put(key, result)
         return result

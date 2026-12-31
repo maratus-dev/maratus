@@ -18,8 +18,8 @@ def places(measures, ref: str) -> int | None:
 
 
 def rounded(v: Any, n: int | None) -> Any:
-    """v to n places, a half away from zero, the half told in v written to six places more."""
-    if n is None or v is None or not math.isfinite(v):
+    """v to n places, a half away from zero, the half told in v written to six places more; one so large that a double holds no such place (2^52 / 10^n) as it is."""
+    if n is None or v is None or not math.isfinite(v) or (n >= 0 and abs(v) >= 2 ** 52 // 10 ** n):
         return v
     with decimal.localcontext(prec=400):
         fine = decimal.Decimal(repr(float(v))).quantize(decimal.Decimal(1).scaleb(-n - 6), decimal.ROUND_HALF_UP)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal, TypeAlias
 
 from ..formula import at_as_of, reads_as_of
 from .calendars import PLAIN, Calendar
@@ -134,6 +134,9 @@ class Placed:
     lost: dict[str, str] | None = None
 
 
+Number: TypeAlias = Literal["exact", "double"]       # how a column holds numbers: whole numbers and decimals exactly, or as doubles
+
+
 @dataclass(frozen=True, slots=True)
 class Repeats:
     """A table whose key repeats in the data (the profile's word): every statement reads it one row per key (one_row.py)."""
@@ -219,6 +222,7 @@ class Model:
     read_to: dt.date | None = None      # the request's as_of (at()): a table of groups is made of the rows known by then
     repeats: dict[str, Repeats] = field(default_factory=dict)   # table whose key repeats in the data -> how it is read (one_row.py); empty over clean data
     rewritten: dict[str, Rewritten] = field(default_factory=dict)   # table whose column that names the entity is read in one writing (join_types.py)
+    numbers: dict[str, dict[str, Number]] = field(default_factory=dict)     # table -> column a state adds up -> how it holds numbers, where the profile told (number_kinds.py)
 
     def default_as_of(self) -> dt.date:
         """as_of of a request without one: the last complete day, today (in the model's zone) minus as_of_lag."""

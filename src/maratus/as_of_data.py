@@ -22,6 +22,7 @@ from .errors import QueryError
 from .experiments import experiment_request
 from .grains import whole_until
 from .known import known_tables, parse_known
+from .last_day_sql import mark_row_t
 from .model import Calendar, Fact, Model
 from .notes import Note
 from .request import Query, parse, request_paths, request_zone, with_anchor, with_formulas
@@ -96,10 +97,10 @@ def last_days(model: Model, request: dict[str, Any], tables: dict[str, str] | No
     parts = []
     for n, f in enumerate(facts):
         on = f.table if f.watermark is None else model.marked(f)
-        day = t.cast(f.watermark or f"max({f.start(f.table)})", "DATE")
+        last = f.watermark or f"max({f.start(f.table)})"
         moment = t.lit(None) if f.watermark is not None or f.grain is not None else t.agg("max", f.moment(f.table))
-        parts.append(t.select([t.alias(t.lit(n), "n", quoted=False), t.alias(day, "last_day", quoted=False), t.alias(t.cast(moment, "TIMESTAMP"), "last_moment", quoted=False)],
-                              t.relation(f"{b.rows_of(on)} AS {on}")))
+        parts.append(mark_row_t([t.alias(t.lit(n), "n", quoted=False), t.alias(t.cast(last, "DATE"), "last_day", quoted=False),
+                                 t.alias(t.cast(moment, "TIMESTAMP"), "last_moment", quoted=False)], last, f"{b.rows_of(on)} AS {on}"))
     return LastDays(b.d.finish(t.union_all(parts)), tuple(facts), tuple(others), latest)
 
 

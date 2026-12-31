@@ -38,4 +38,5 @@ def test_the_filters_of_a_text_read_an_enum(con, backend):
     def paid(**filters: object) -> float:
         return float(backend.query(engine.compile({"measures": ["paid"], "filters": filters, "as_of": "2026-01-31"}).sql)[0][0])
     assert paid(status={"starts_with": "pa"}) == 11.75
+    assert paid(status={"contains": "yab"}) == 10.5 and paid(status={"ends_with": "D", "case_sensitive": False}) == 101.25 and paid(status={"in": ["PAID"], "case_sensitive": False}) == 1.25
     assert paid(status=["paid"]) == 1.25 and paid(status={"not": ["paid"]}) == 110.5 and paid(currency="USD") == 110.5

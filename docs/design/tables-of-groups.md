@@ -50,5 +50,7 @@ its clicks; each had to be written as a view upstream.
 
 - Values read through `{dimension}`s: `expr` and `where` read the source's own columns.
 - Rollups and stored samples over one, refused: they would hold the groups of the day they were built.
-- A filter value that no group has is not looked for (`NO_SUCH_VALUE`), as in a fact of changes: it would group the source once more.
+- A filter value that some row of the source has and no group is a 0 without a note. A value in no row of the source is told (`FILTER_MATCHED_NOTHING`), of a fact of
+  changes too: a `first`, `last`, `min`, `max` or a key is a value of some row, so the rows say it. Over 5 million rows and a million groups that look takes 0.05 s beside an answer of
+  0.86 s; making the groups once more took 0.57 s.
 - Speed: every reading of the table writes the grouping again (DuckDB computes identical subqueries once). A feature table over a model with such tables is a statement per date.

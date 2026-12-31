@@ -234,6 +234,9 @@ def reads_number(f: Fact) -> bool:
 def reading(f: Fact, names: Collection[str]) -> Fact:
     """The fact with those of its `row_values` a query reads: each is a window over the fact's rows, made for nobody else. A number a
     value beside is made of is read with it."""
+    if any(c.since in names for c in f.counters):
+        names = {*names, *(c.name for c in f.counters if c.since in names)}
+        f = replace(f, counters=tuple(replace(c, dated=c.since in names) for c in f.counters))
     if set(f.row_values) <= set(names):
         return f
     previous, after = (tuple((n, e) for n, e in refs if n in names) for refs in (f.previous, f.next))

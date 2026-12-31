@@ -6,9 +6,10 @@ for anybody. They come from the data profile, which reads each fact's days once;
 
 What is said: by a calendar key up to a month, the periods of the key; by a longer one, or without one, the whole
 months inside the days asked for (a quarter without its February is too small, not empty). By day or by week a gap
-shorter than a week is said only of a fact with rows on nine days of ten: a shop closed on Sundays has no gap.
+shorter than a week is said only of a fact with rows on nine days of ten (a shop closed on Sundays has no gap) and of a level (`kind: stock`): a balance is
+not 0 on a Sunday.
 
-Rows on a few regular dates (a snapshot a quarter, a census a year) have no gaps between them, and end when the next date is overdue (Steps). Parts of a union
+Rows on regular dates (a level each Monday, a snapshot a quarter, a census a year) have no gaps between them, and end when the next date is overdue (Steps). Parts of a union
 that follow one another are one log cut into files: neither the end of the one nor the start of the next is a gap."""
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from .dates import _next_start, _start, _whole
-from .model import Calendar, Fact, Model, Unit, with_paths
+from .model import ADDITIVE, Calendar, Fact, Model, Unit, with_paths
 from .model.refs import UNIT_OF
 from .notes import Note
 from .request import Compiled
@@ -27,9 +28,10 @@ from .request_keys import answer_key
 ONE = dt.timedelta(days=1)
 SHOWN = 6                   # the periods a note names; the rest are counted
 MOST = 10_000               # periods looked at for one note, as many as `fill` adds
-SPARSE = 7                  # dates this many days apart or more, and as far from one another, are snapshots
+SPARSE = 2                  # dates this many days apart or more, and as far from one another, are snapshots
 NEAR = 0.2                  # ... each distance within this share of the usual one (28 to 31 days, 90 to 92), for ALIKE of them
 ALIKE = 0.8
+STANDS: tuple[tuple[str, int], ...] = (("", 5), ("week", 8), ("", 26), ("month", 32), ("", 84), ("quarter", 95), ("", 350), ("year", 380))      # dates up to so many days apart are of one a week, a month ...
 LATE = 1.5                  # a distance above so many usual ones is a date that is missing
 DENSE = 0.9                 # a fact with rows on this share of its days: any day without one is said
 
@@ -115,8 +117,8 @@ def _grain(model: Model, c: Compiled) -> tuple[Unit, bool] | None:
     return "month", False
 
 
-def _empty_periods(d: FactDays, grain: Unit, rows: bool, span: tuple[dt.date, dt.date], cal: Calendar) -> list[dt.date]:
-    """The first day of each period of the grain inside the span, up to the last day of the data, without a row."""
+def _empty_periods(d: FactDays, grain: Unit, rows: bool, span: tuple[dt.date, dt.date], cal: Calendar, short: bool = False) -> list[dt.date]:
+    """The first day of each period of the grain inside the span, up to the last day of the data, without a row; `short`: those of a gap too short to be told too."""
     lo, hi = span[0], min(span[1], d.last)
     out: list[dt.date] = []
     start, n = _start(grain, lo, cal), 0
@@ -124,16 +126,16 @@ def _empty_periods(d: FactDays, grain: Unit, rows: bool, span: tuple[dt.date, dt
         after = _next_start(start, grain, cal)
         a, b = max(start, lo), min(after - ONE, hi)
         whole = a == start and b == after - ONE
-        if (rows or whole) and d.empty(a, b) and (grain not in ("day", "week", "retail_week") or d.told(a, b)):
+        if (rows or whole) and d.empty(a, b) and (short or grain not in ("day", "week", "retail_week") or d.told(a, b)):
             out.append(start)
         start, n = after, n + 1
     return out
 
 
-def _missing(d: FactDays, grain: Unit, rows: bool, span: tuple[dt.date, dt.date], cal: Calendar) -> list[dt.date]:
+def _missing(d: FactDays, grain: Unit, rows: bool, span: tuple[dt.date, dt.date], cal: Calendar, short: bool = False) -> list[dt.date]:
     """The periods without a row where one is missing: all of them, but of regular dates only those a step or more before the first and those over a missing one."""
     step = d.step()
-    return [x for x in _empty_periods(d.unusual(), grain, rows, span, cal) if step is None or not d.first - dt.timedelta(days=step) < x < d.first]
+    return [x for x in _empty_periods(d.unusual(), grain, rows, span, cal, short) if step is None or not d.first - dt.timedelta(days=step) < x < d.first]
 
 
 def _names(starts: list[dt.date], grain: Unit, cal: Calendar) -> str:
@@ -199,20 +201,58 @@ def part_notes(model: Model, c: Compiled, whole: FactDays, parts: Sequence[FactD
     return out
 
 
+def missing_there(model: Model, c: Compiled, d: FactDays, span: tuple[dt.date, dt.date]) -> list[dt.date]:
+    """The first days of the periods without a row among the days of `span`, whole ones only; the first day alone where no day of it has one."""
+    if (read := _periods(model, c, d)) is None or span[1] > d.last and span[0] > d.last:
+        return []
+    grain, step = read[0], d.step()
+    if d.unusual().empty(*span) and (step is None or span[1] < d.first - dt.timedelta(days=step)) and ((span[1] - span[0]).days >= 6 or span[0] > d.first and d.told(*span)):
+        return [span[0]]
+    return _missing(d, grain, False, span, model.calendar)
+
+
+def periods_said(model: Model, c: Compiled, d: FactDays, empty: list[dt.date], span: tuple[dt.date, dt.date]) -> str:
+    """The periods of missing_there() in words; "" when there is none."""
+    if not empty:
+        return ""
+    grain = (_periods(model, c, d) or ("day", True))[0]
+    if d.empty(*span) and (span[0] != _start(grain, span[0], model.calendar) or span[1] != _next_start(span[1], grain, model.calendar) - ONE):
+        return f"the days {span[0]} to {span[1]}" if span[0] != span[1] else f"the day {span[0]}"
+    starts = _empty_periods(d, grain, False, span, model.calendar, short=True) if d.empty(*span) else empty
+    return f"the {grain}{'s' if len(starts) > 1 else ''} {_names(starts, grain, model.calendar)}"
+
+
+def _between(d: FactDays, f: Fact, grain: Unit, span: tuple[dt.date, dt.date], cal: Calendar) -> str:
+    """What the rows of the answer show between the regular dates of a fact's rows, and after the last until the next is due; nothing where none lies there."""
+    if (step := d.step()) is None:
+        return ""
+    until = min(span[1], d.last + dt.timedelta(days=step - 1))
+    here = replace(d, last=until, gaps=(*d.gaps, (d.last + ONE, until))) if until > d.last else d
+    if not any(x >= d.first for x in _empty_periods(here, grain, True, span, cal, short=True)):
+        return ""
+    told = f"its rows lie on regular dates, about {step} days apart (by the data profile): "
+    if f.gaps == "empty":
+        return f"{told}its measures are empty in the {grain}s between them (gaps: empty)"
+    stands = next((g for g, most in STANDS if step <= most), "")
+    return (f"{told}a sum or a count is 0 in the {grain}s between them, where there is nothing to read, not because the value was 0; "
+            + (f"say what a row stands for (`grain: {stands}`) and break it down by that, or say" if stands else "say") + " `gaps: empty` on the fact for no value there")
+
+
 def gap_note(model: Model, c: Compiled, d: FactDays, f: Fact | None = None, said: str = "") -> Note | None:
     """DATA_GAP for a fact the answer reads, or None when it has rows in every period; of a fact `f`, called `said`, made of the rows whose days `d` are."""
     f = f or model.facts[d.fact]
     if (read := _periods(model, c, d)) is None:
         return None
     grain, rows = read
-    empty = _missing(d, grain, rows, _span(c, d), model.calendar)
+    # a level on each day (kind: stock) that is 0 on a closed Sunday is no level: the shortest gap of one is told
+    levels = f.gaps != "empty" and any(fact == d.fact and (x := model.measures.get(m)) is not None and x.kind == "stock" and x.agg in ADDITIVE for fact, m, _ in c.told)
+    empty = _missing(d, grain, rows, _span(c, d), model.calendar, short=rows and levels)
+    steps = _between(d, f, grain, _span(c, d), model.calendar) if rows else ""
     if not empty:
-        between = _empty_periods(d, grain, rows, _span(c, d), model.calendar) if rows and (step := d.step()) is not None else []
-        return Note("DATA_GAP", f"{said or d.fact}: its rows lie on regular dates, about {step} days apart (by the data profile): a sum or a count is 0 in the {grain}s between them, where there is "
-                    "nothing to read; say what a row stands for (`grain: year`) and break it down by that") if between and f.gaps != "empty" else None
+        return Note("DATA_GAP", f"{said or d.fact}: {steps}") if steps else None
     before = f" (its data starts on {d.first})" if empty[0] < d.first else ""
     where = f"the {grain}{'s' if len(empty) > 1 else ''} {_names(empty, grain, model.calendar)}"
     return Note("DATA_GAP", f"{said or d.fact}: no row at all, for anybody, in {where}{before} (by the data profile): "
                 + ("its measures are empty there (gaps: empty)" if f.gaps == "empty" else
                    "a sum or a count of it is 0 there whether nothing happened or nothing was loaded")
-                + ("" if rows else "; the answer adds up the other months only"))
+                + ("" if rows else "; the answer adds up the other months only") + (f"; {steps}" if steps else ""))

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .refs import Grain
+from .refs import Unit
 
 RollupAgg = Literal["sum", "count", "min", "max"]
 
@@ -19,7 +19,7 @@ class Rollup:
     fact: str
     measures: tuple[str, ...]
     dimensions: tuple[str, ...] = ()
-    grain: Grain = "day"                # the fact's date truncated to this
+    grain: Unit = "day"                 # the fact's date truncated to this, a period of the model's calendar
     cohort: bool = False                # also the entity's anchor day (cohort_day): the day of life is the day minus it
     table: str = ""                     # the table (or view) it is stored in; its own name when absent
     description: str = ""

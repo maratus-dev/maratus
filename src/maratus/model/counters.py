@@ -72,13 +72,17 @@ def grown(f: Fact, rows: exp.Select, alias: str, order: Sequence[exp.Ordered]) -
         read: list[sq.Piece] = [*(sq.column(k, alias) for k in f.sequence), written_at(alias, f.order_by[0] if f.order_by else f.date), qualify(c.of, alias)]
         return sq.and_(*(sq.not_(sq.is_null(sq.paren(x))) for x in read))
 
-    def before(c: Counter) -> exp.Expr:
-        x = qualify(c.of, alias)
+    def among(c: Counter) -> tuple[list[exp.Expr], list[exp.Ordered]]:
+        part: list[exp.Expr]
         part = [*(sq.column(k, alias) for k in f.sequence), sq.case([(known(c), sq.lit(1))], sq.lit(0))]
-        lag = sq.framed(sq.agg("max", x), part, [*(o.copy() for o in order), sq.ordered(sq.paren(x))], (1, "PRECEDING", 1, "PRECEDING"))
-        return sq.case([(known(c), lag)])
+        return part, [*(o.copy() for o in order), sq.ordered(sq.paren(qualify(c.of, alias)))]
+
+    def before(c: Counter) -> exp.Expr:
+        return sq.case([(known(c), sq.framed(sq.agg("max", qualify(c.of, alias)), *among(c), (1, "PRECEDING", 1, "PRECEDING")))])
     for c in f.counters:
         rows = rows.select(sq.aliased(before(c), _before(c)), copy=False)
+        if c.dated:             # half the cost of another frame of one row, and only where the notes are counted: no database without it does (ClickHouse, Trino, SQL Server)
+            rows = rows.select(sq.aliased(sq.window(sq.func("lag", f.start(alias)), *among(c)), c.since), copy=False)
 
     def value(c: Counter) -> exp.Expr:
         def x() -> exp.Expr:

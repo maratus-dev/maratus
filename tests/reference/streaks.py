@@ -64,6 +64,8 @@ class Streaks:
                 known[(*(k[i] for i in kept), k[along])] = v
 
         def before(at: Any) -> Any:
+            if isinstance(spec := self.steps.get(self.names()[along]), tuple):        # the bracket that ends the day before this one starts
+                return next((first for first, last in spec if last == at - 1), None)
             return trunc(grain, at - dt.timedelta(days=1)) if dated else at - 1
 
         def length(series: tuple, at: Any) -> int | None:
@@ -80,6 +82,7 @@ class Streaks:
         if self.names()[along] not in GRAINS or any((s := self.traits(r)[5]) and s[0] > 0 for r in read):
             raise Refused("current_streak along what is no date, or shifted forward")
         day = min((self.whole_until(r) for r in read), default=self.as_of)
+        day = (self.period[1] if self.period else self.as_of) if day == dt.date.max else day
         last = before(trunc(grain, day + dt.timedelta(days=1)))
         if any((s := self.traits(r)[1]) and last < s[0] for r in read):         # no period of `period` is over
             return [None] * len(keys)

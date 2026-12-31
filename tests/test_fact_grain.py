@@ -229,3 +229,20 @@ def test_the_advice_names_the_periods_the_rows_stand_for(con):
     assert "break it down by day, week, month... to read it in each" in said
     (said,) = [x for x in _run(con, {"measures": ["spend"], "by": ["week"], "period": YEAR})[1] if x.startswith("NO_LINK")]
     assert "nothing says how it lies within one; break it down by month or a longer period" in said
+
+
+def test_check_tells_two_rows_of_one_account_and_month():
+    """A corrected February of A beside the first one: 999 + 120 spent, a level of 99 + 12 + 18 = 129 for 30, and nothing in an answer shows it."""
+    c = duckdb.connect()
+    c.execute(DATA)
+    assert Engine(build(model()), con=c).check().notes == ()
+    c.execute("INSERT INTO statements VALUES (DATE '2026-02-15', 'A', 999, 99)")
+    engine = Engine(build(model()), con=c)
+    assert [r[-1] for r in engine.run({"measures": ["closing"], "by": ["month"], "as_of": AS_OF}).rows][1] == 129
+    (said,) = engine.check().notes
+    assert said.startswith("fact statements: 2 rows are several of one month (1 case): the same account, and nothing else the model names tells them apart")
+    # told apart by a column the model names: two rows, two things
+    c.execute("ALTER TABLE statements ADD COLUMN line VARCHAR; UPDATE statements SET line = CAST(spend AS VARCHAR)")
+    raw = model()
+    raw["dimensions"]["line"] = {"table": "statements"}
+    assert Engine(build(raw), con=c).check().notes == ()

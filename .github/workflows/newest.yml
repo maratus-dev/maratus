@@ -1,0 +1,56 @@
+# Once a week, the DuckDB tests on the newest versions of what the library stands on. tests.yml installs the versions of constraints.txt, so a release of
+# a dependency that breaks something is seen here and not by the person who runs `pip install` that day. When it fails: "What differs" names the versions.
+name: newest dependencies
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"                    # Monday, 04:23 UTC: off the hour, when GitHub starts fewer jobs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newest
+  cancel-in-progress: true
+
+jobs:
+  duckdb:
+    name: duckdb (${{ matrix.sqlglot }}, ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: ${{ matrix.sqlglot == 'newest sqlglot' }}      # beyond the range of pyproject.toml: a warning before the range is raised, nobody has it installed
+    strategy:
+      fail-fast: false
+      matrix:
+        sqlglot: ["as pip installs", "newest sqlglot"]
+        part: ["1/4", "2/4", "3/4", "4/4"]
+    env:
+      TESTS_PART: ${{ matrix.part }}
+      DIFFTEST: quick
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: pip install -e ".[dev]"        # no constraints.txt, and no cache of pip: the newest of today
+      - if: matrix.sqlglot == 'newest sqlglot'
+        run: pip install --upgrade --no-deps sqlglot
+      - name: What differs from constraints.txt
+        run: |
+          python - <<'PY'
+          import re
+          from importlib import metadata
+          from pathlib import Path
+          for line in Path("constraints.txt").read_text().splitlines():
+              if (m := re.match(r"([\w.-]+)==([\w.]+)", line)) and "python_version <" not in line:
+                  try:
+                      now = metadata.version(m[1])
+                  except metadata.PackageNotFoundError:
+                      continue                # a client of another database
+                  if now != m[2]:
+                      print(f"{m[1]}: {m[2]} -> {now}")
+          PY
+      - run: pytest -q -rs -n auto --dist worksteal

@@ -15,10 +15,10 @@ import logging
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .answer import Failed, Outcome, Responder, State, settings
+from .answer import Failed, Outcome, Responder
 from .catalog import Session
 from .limits import Limits
 from .messages import (
@@ -50,6 +50,8 @@ from .messages import (
     startup_parameters,
 )
 from .pgtypes import BY_OID, TEXT, BadEncoding, BadParameter, read_parameter
+from .reading import Refused
+from .settings import State, settings, startup
 
 LOG = logging.getLogger(__name__)
 SHOWN = ("server_version", "server_encoding", "client_encoding", "DateStyle", "TimeZone", "integer_datetimes", "IntervalStyle",
@@ -196,7 +198,12 @@ class Connection:
         elif self.access.user is not None and user != self.access.user:
             await self._fatal("28000", f'role "{user}" is not allowed to connect')
             return False
-        session = Session(user, database, settings(user, database, params.get("application_name", "")))
+        try:
+            asked = startup(params)
+        except Refused as e:
+            await self._say_fatal(replace(e.notice, severity="FATAL"))
+            return False
+        session = Session(user, database, settings(user, database, params.get("application_name", "")) | asked)
         self.state = State(session)
         out = authentication(0)
         names = {n.lower(): n for n in SHOWN}
@@ -209,7 +216,10 @@ class Connection:
         return True
 
     async def _fatal(self, code: str, message: str) -> None:
-        self.writer.write(notice(Notice(code, message, severity="FATAL")))
+        await self._say_fatal(Notice(code, message, severity="FATAL"))
+
+    async def _say_fatal(self, n: Notice) -> None:
+        self.writer.write(notice(n))
         await self.writer.drain()
 
     async def _loop(self) -> None:
@@ -263,18 +273,26 @@ class Connection:
         return await asyncio.get_running_loop().run_in_executor(self.pool, self.responder.answer, sql, params, self.state, describe)
 
     async def _simple(self, text: str) -> None:
-        """A query of the simple protocol: its statements one after another, rows in text; an error stops them."""
+        """A query of the simple protocol: its statements one after another, rows in text; an error stops them. Several statements are one
+        transaction, as in PostgreSQL: SET LOCAL holds to their end, and an error undoes the settings given among them."""
+        assert self.state is not None
         statements = [s for s in _split(text) if s.strip()]
+        right = True
         if not statements:
             self.writer.write(EMPTY_QUERY)
         for sql in statements:
+            if len(statements) > 1:
+                self.state.open()
             try:
                 outcome = await self._answer(sql, [])
             except Failed as e:
                 self._error(e.notice)
+                right = False
                 break
             self._send(outcome, None, 0)
             await self.writer.drain()
+        if self.state.tx == "I":
+            self.state.close(right)
         self.writer.write(ready(self._tx()))
         await self.writer.drain()
 

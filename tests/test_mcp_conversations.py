@@ -56,8 +56,9 @@ def test_a_refusal_repaired_by_what_it_says(con):
         refused, text = await call("query", request={"measures": ["new_custmers"], "by": ["channel"]})
         assert refused and "UNKNOWN_MEASURE" in text
         meant = re.search(r"did you mean (\w+)\?", text)[1]
-        near = json.loads(text.split("alternatives: ", 1)[1])                              # another measure by channel: "a close name", another question, not taken
-        assert all(a["request"]["measures"] != [meant] and "the closest name" not in a["change"] for a in near)
+        near = json.loads(text.split("alternatives: ", 1)[1])       # the right name by a channel it reaches, first; another measure is "a close name", another question
+        assert near[0]["request"] == {"measures": [meant], "by": ["acq_channel"]} and "has no link to channel" in near[0]["change"]
+        assert all((a["request"]["measures"] == [meant]) is ("the closest name" in a["change"]) for a in near)
         refused, answer = await call("query", request={"measures": [meant], "by": ["channel"]})        # the spelling taken
         assert not refused and any(n["code"] == "NO_LINK" for n in answer["notes"])       # ... but the column is empty, and the answer says why and what would do
         better = answer["alternatives"][0]

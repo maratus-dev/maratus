@@ -136,6 +136,8 @@ class Comparisons(Modifiers):
         # both sides read their rows up to as_of, as every measure does (the shifted one its moved rows): the same days compared
         now = self._ref(name, others, ctx, stack, raw)
         then = self._ref(name, [*others, shift_mod], ctx, stack, raw)
+        if side1 != side0:
+            self.compares.setdefault(word, then)
         return _compare_expr(kind, now, then)
 
     def _named_shift(self, name: str, word: str, mod: str, n: int, unit_word: str) -> Shift:

@@ -73,6 +73,9 @@ class _Declared:
         def stage_keys(self, i: Inst) -> list[int]:
             raise NotImplementedError
 
+        def lifeless(self, i: Inst) -> str | None:
+            raise NotImplementedError
+
         def life_keys(self, i: Inst) -> list[int]:
             raise NotImplementedError
 
@@ -89,6 +92,10 @@ class _Declared:
             raise NotImplementedError
 
         def lifecycle_key_t(self, i: Inst, name: str) -> exp.Expr:
+            raise NotImplementedError
+
+        # ---- guests.py
+        def guest_key(self, i: Inst) -> str | None:
             raise NotImplementedError
 
         # ---- dormant.py
@@ -139,6 +146,9 @@ class _Declared:
             raise NotImplementedError
 
         # ---- elapsed.py
+        def since_t(self, f: Fact, axis: str) -> exp.Expr:
+            raise NotImplementedError
+
         def hour_columns_t(self, f: Fact, joined: bool) -> list[tuple[str, exp.Expr]]:
             raise NotImplementedError
 
@@ -590,6 +600,9 @@ class _Declared:
         def recounted(self, i: Inst) -> bool:
             raise NotImplementedError
 
+        def stages_merged(self, i: Inst) -> bool:
+            raise NotImplementedError
+
         def first_piece_t(self, i: Inst) -> exp.Expr:
             raise NotImplementedError
 
@@ -743,6 +756,9 @@ class _Declared:
             raise NotImplementedError
 
         # ---- windows.py
+        def window_days(self, i: Inst) -> tuple[exp.Expr | None, exp.Expr, bool]:
+            raise NotImplementedError
+
         def window_frame(self, i: Inst) -> tuple[list[int], list[tuple[int, exp.Expr]], exp.Expr, exp.Expr]:
             raise NotImplementedError
 

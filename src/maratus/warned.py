@@ -10,7 +10,7 @@ from typing import Any, Literal, TypeAlias, assert_never
 from sqlglot import exp
 
 from .model.facts import Reset
-from .notes import Note
+from .notes import Note, Unsaid
 
 EMPTY_SHARE = 0.05       # empty values below this share are not said: a mean moves little by them (Schafer 1999: 5 % or less is inconsequential)
 APART = 0.05             # a group is named when the part of its rows with a value is less than the whole answer's by more than this
@@ -190,7 +190,88 @@ class Fell:
         return Note("COUNTER_FELL", f"{self.measure}: {fell:,} of the {read:,} readings of {self.reading} it compares with the one before {'is' if fell == 1 else 'are'} below it: {text} ({self.falls} counts them)")
 
 
-Warned: TypeAlias = Summed | Skipped | Unanswered | Tied | LimitTied | Alone | Fell
+@dataclass(frozen=True, slots=True)
+class NotRanked:
+    """The rows a trim or a cap does not rank, among those the answer reads. Counts: them. Without any the compiled note (`said`) is not true of this answer; with total
+    rows only their being there is told, for a total may read rows the breakdown does not (a guest's order is in no cohort)."""
+    said: str
+    whole: bool                # the rows counted are all the answer reads
+    counts: int = field(default=1, init=False)
+
+    def note(self, values: Sequence[Any]) -> Note | None:
+        return Note("NOT_RANKED", self.said) if values[0] else Unsaid("NOT_RANKED", self.said) if self.whole else None
+
+
+@dataclass(frozen=True, slots=True)
+class LeftUnits:
+    """The units an experiment exposed and counts in no variant: those in two of them (`mixed`), those the entity table does not hold (`unknown`). Counts: them, beside the
+    answer, since an answer all of whose units are such has no row to hold the number."""
+    experiment: str
+    why: Literal["mixed", "unknown"]
+    counts: int = field(default=1, init=False)
+
+    def note(self, values: Sequence[Any]) -> Note | None:
+        return units_note(self.experiment, self.why, int(values[0] or 0))
+
+
+def units_note(experiment: str, why: Literal["mixed", "unknown"], n: int) -> Note | None:
+    """VARIANTS_MIXED and UNITS_UNKNOWN: how many units exposed an experiment counts nowhere, and why."""
+    if not n:
+        return None
+    match why:
+        case "mixed":
+            return Note("VARIANTS_MIXED", f"{experiment}: {n} units were exposed to two variants or more up to as_of: they are counted "
+                                          f"in none (as GrowthBook and Eppo leave them out); a share that grows says the assignment leaks")
+        case "unknown":
+            return Note("UNITS_UNKNOWN", f"{experiment}: {n} units exposed are not rows of the entity table: no measure counts them, "
+                                         f"not even as units; the entity table should hold every unit (the users, not the buyers)")
+        case _:
+            assert_never(why)
+
+
+@dataclass(frozen=True, slots=True)
+class Crossed:
+    """A measure of a counter's growth, read now and then. Counts: the readings with a growth, those that grew since before the eve of their period, what these add,
+    and the keys last read in the request's period before its last day."""
+    measure: str
+    reading: str
+    key: str                   # what tells the counters apart
+    period: str                # whose first day the growth of a reading may reach over
+    end: str                   # the last day of the request's period
+    counts: int = field(default=4, init=False)
+
+    def note(self, values: Sequence[Any]) -> Note | None:
+        read, over, last = (int(values[k] or 0) for k in (0, 1, 3))
+        said = []
+        if over:
+            grew = f"{round(float(values[2]), 6):,f}".rstrip("0").rstrip(".")
+            said.append(f"{over:,} of the {read:,} readings of {self.reading} it reads the growth of {'follows' if over == 1 else 'follow'} a gap that began before {self.period}: the {grew} "
+                        f"that grew there {'is' if over == 1 else 'are'} since the reading before, in part before {self.period}")
+        if last:
+            said.append(f"{last:,} {'counter' if last == 1 else 'counters'} (by {self.key}) {'was' if last == 1 else 'were'} last read before {self.end}, the last day of the period: "
+                        f"what {'it' if last == 1 else 'they'} grew by after that reading is not here")
+        return Note("COUNTER_GAP", f"{self.measure}: {'; '.join(said)}. Growth counts on the day of the reading that shows it") if said else None
+
+
+Plain: TypeAlias = Summed | Skipped | Unanswered | Tied | LimitTied | Alone | Fell | LeftUnits | Crossed | NotRanked
+
+
+@dataclass(frozen=True, slots=True)
+class OfValue:
+    """What is counted in the answer for one value of a parameter of `by` (per_value.py), one of `among`: said once where every value's says the same."""
+    what: Plain
+    at: str                    # click_window 7
+    among: int
+
+    @property
+    def counts(self) -> int:
+        return self.what.counts
+
+    def note(self, values: Sequence[Any]) -> Note | None:
+        return self.what.note(values)
+
+
+Warned: TypeAlias = Plain | OfValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,10 +292,10 @@ def warned_names(warned: Sequence[Warned]) -> list[str]:
 
 def warned_notes(warned: Sequence[Warned], values: Sequence[Any]) -> list[Note]:
     """The notes the counts give (`values`: each counting's, in order)."""
-    out, at = list[Note](), 0
+    said, at = dict[Note, list[OfValue]](), 0
     for w in warned:
         note = w.note(values[at:at + w.counts])
         at += w.counts
-        if note is not None and note not in out:
-            out.append(note)
-    return out
+        if note is not None:
+            said.setdefault(note, []).extend([w] if isinstance(w, OfValue) else [])
+    return [note if not of or len(of) >= of[0].among else Note(note.code, f"{'; '.join(w.at for w in of)}: {note}") for note, of in said.items()]

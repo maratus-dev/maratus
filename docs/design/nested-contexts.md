@@ -102,7 +102,7 @@ docs/reference.md (a nested measure's `of` and `per`).
      measure without the key (the average over the cohorts, not over the rows), a modifier goes down to the base
      measures, a window over dates finds the cohorts with rows in each row's window.
    - Checked when the model is loaded: every fact under `of` has the entity (a fact without one has no cohorts); a
-     period of a fiscal or retail calendar is not a key of `per`, as its calendar grain is not.
+     period of a fiscal or retail calendar the model has is a key of `per` as `month` is.
    - **How it is built.** The inner statement knows which of its keys are cohorts of `per` (`Query.mature`, kept through
      the statements under it); a life-window instance broken down by one adds one condition to its rows, the end of the
      row's cell (`cell_end`, shared with the step of life's `lived`) against the last day old enough. No new CTE, no

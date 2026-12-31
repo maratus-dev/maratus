@@ -8,8 +8,9 @@ import datetime as dt
 import json
 import re
 import threading
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 import sqlglot
 from sqlglot import exp
@@ -17,17 +18,21 @@ from sqlglot.errors import ParseError, SqlglotError
 
 from .. import Engine, QueryError
 from ..request_filters import joined_filters, plain_filters
-from .catalog import SERVER_VERSION, Catalog, CatalogError, Session, is_catalog
+from ..request_model import asked_on
+from ..request_periods import DATA
+from .catalog import SPELLED, Catalog, CatalogError, is_catalog
 from .limits import Limits
 from .messages import Field, Notice
 from .pgtypes import TEXT
+from .plans import Plan
 from .reading import Refused
+from .settings import AS_OF, State, command, transaction
 from .table import Table
-from .translate import Plan, plan
+from .translate import plan
 
-TxStatus = Literal["I", "T", "E"]
 SQLSTATE = {"UNKNOWN_MEASURE": "42703", "UNKNOWN_DIMENSION": "42703", "UNKNOWN_MODIFIER": "42703", "UNKNOWN_KEY": "42601", "BAD_VALUE": "22023",
             "CONFLICT": "0A000", "NEEDS_PERIOD": "22023", "BAD_FORMULA": "42601"}
+COMMANDS = ("SET", "RESET", "DISCARD", "DEALLOCATE", "CLOSE", "LISTEN", "UNLISTEN", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE")
 MAX_VALUES = 1000                      # the values of one dimension a slicer gets (engine.values' limit)
 WRITES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter, exp.TruncateTable,
                                      exp.Command, exp.Copy, exp.Pragma, exp.Attach, exp.Detach, exp.LoadData, exp.Grant, exp.Revoke,
@@ -48,26 +53,6 @@ class Failed(Exception):
     def __init__(self, notice: Notice):
         super().__init__(notice.message)
         self.notice = notice
-
-
-def settings(user: str, database: str, application: str) -> dict[str, str]:
-    """The settings a session shows (SHOW, current_setting(), ParameterStatus), by lower-case name."""
-    return {"server_version": SERVER_VERSION, "server_version_num": SERVER_VERSION.replace(".", "0") + "00", "server_encoding": "UTF8",
-            "client_encoding": "UTF8", "datestyle": "ISO, MDY", "timezone": "UTC", "integer_datetimes": "on", "intervalstyle": "postgres",
-            "standard_conforming_strings": "on", "is_superuser": "off", "session_authorization": user, "application_name": application,
-            "default_transaction_read_only": "on", "transaction_read_only": "on", "in_hot_standby": "off", "search_path": '"$user", public',
-            "transaction_isolation": "read committed", "default_transaction_isolation": "read committed", "max_identifier_length": "63",
-            "lc_collate": "C", "lc_ctype": "C", "extra_float_digits": "1", "statement_timeout": "0", "max_index_keys": "32",
-            "block_size": "8192", "pgwire.database": database}
-
-
-@dataclass(slots=True)
-class State:
-    """A connection's state: who it is, its settings, its transaction, its catalog (made when first read)."""
-    session: Session
-    tx: TxStatus = "I"
-    catalog: Catalog | None = None
-    names: dict[str, str] = field(default_factory=dict)     # the spelling of the settings SET gave (DateStyle)
 
 
 class Responder:
@@ -102,10 +87,14 @@ class Responder:
         word = text.split(None, 1)[0].upper().rstrip(";")
         if state.tx == "E" and word not in ("ROLLBACK", "COMMIT", "END", "ABORT"):
             raise Failed(Notice("25P02", "current transaction is aborted, commands ignored until end of transaction block"))
+        if describe and word in COMMANDS:            # asked for its columns, it is not run: it has none
+            return Outcome(None)
         if word in ("BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"):
-            return _transaction(word, text, state)
-        if word in ("SET", "RESET", "DISCARD", "DEALLOCATE", "CLOSE", "LISTEN", "UNLISTEN"):
-            return _command(word, text, state)
+            return Outcome(None, tag=transaction(word, text, state))
+        if word in COMMANDS:
+            tag, said = command(word, text, state, self.engine.model.timezone or "UTC")
+            return Outcome(None, tag=tag, notices=said)
+        state.session.day = DATA if self.defaults.get(AS_OF) == DATA else asked_on(self.engine.model, self.defaults).isoformat()
         if word == "SHOW":
             return _show(text, state)
         if word == "EXPLAIN":
@@ -120,19 +109,21 @@ class Responder:
         if model and catalog:
             raise Failed(Notice("0A000", "a query reads the model's table or the catalog (pg_catalog, information_schema), not both"))
         if not model:
-            fields, rows = self._catalog(state).run(tree)
-            return Outcome(tuple(fields), tuple(rows), f"SELECT {len(rows)}")
+            catalog_ = self._catalog(state)
+            fields, rows = catalog_.run(tree)
+            return Outcome(tuple(fields), tuple(rows), f"SELECT {len(rows)}", catalog_.notices)
         p = plan(tree, self.table, self.engine.model.calendar, describe)
         if describe:
             return Outcome(p.fields)
         with self.renewing, self.lock or contextlib.nullcontext():          # an endpoint lives for days: the profile of tables written to is read again
             self.engine = self.engine.renewed()
-        rows, notices = self._evaluate(p)
+        rows, notices = self._evaluate(p, state)
         return Outcome(p.fields, tuple(rows), f"SELECT {len(rows)}", tuple(notices))
 
     def _catalog(self, state: State) -> Catalog:
         if state.catalog is None:
-            state.catalog = Catalog([self.table], state.session, self.limits)
+            zone = self.engine.model.timezone or "UTC"
+            state.catalog = Catalog([self.table], state.session, self.limits, lambda name, value, local: state.give(name, value, local, zone))
         return state.catalog
 
     def _sources(self, tree: exp.Expr) -> tuple[bool, bool]:
@@ -151,18 +142,35 @@ class Responder:
                 raise Failed(Notice("42P01", f'relation "{name}" does not exist', hint=f'the model\'s table is "{self.table.name}" in schema public'))
         return model, catalog
 
-    def _request(self, request: dict[str, Any]) -> dict[str, Any]:
-        out = {**self.defaults, **request}
+    def _request(self, request: dict[str, Any], state: State) -> dict[str, Any]:
+        """The request with the server's defaults, and the day the connection set in place of theirs."""
+        out = {**self.defaults, **({AS_OF: day} if (day := state.session.settings.get(AS_OF)) else {}), **request}
         if "filters" in self.defaults and "filters" in request:       # a dimension or an `or` may be in both: all of either hold
             out["filters"] = {**plain_filters(self.defaults["filters"]), "and": [*([x] if (x := joined_filters(self.defaults["filters"])) else []), request["filters"]]}
         return out
 
-    def _evaluate(self, p: Plan) -> tuple[list[tuple[Any, ...]], list[Notice]]:
+    def _asked(self, p: Plan, state: State, ask: Callable[[dict[str, Any]], Any]) -> tuple[dict[str, Any], Any]:
+        """The request of a plan and what `ask` gives for it: cut to its first rows by the engine, unless the server's own defaults order or cut the
+        answers, or the engine refuses the cut one; the rows are cut here then, and an error is of the request as the client wrote it."""
+        if p.top is not None and not self.defaults.keys() & {"sort", "limit", "totals", "subtotals", "others", "candidates"}:
+            with contextlib.suppress(QueryError):
+                return (cut := self._request(p.top, state)), ask(cut)
+        request = self._request(p.request or {}, state)
+        return request, ask(request)
+
+    def _evaluate(self, p: Plan, state: State) -> tuple[list[tuple[Any, ...]], list[Notice]]:
         """The rows of a plan, in the order of its fields, with the notes of the engine's answer as notices."""
         notices: list[Notice] = []
         if p.inner is not None:
-            inner, notices = self._evaluate(p.inner)
-            names, rows = [f.name for f in p.inner.fields], inner
+            rows, notices = self._evaluate(p.inner, state)
+            names = [f.name for f in p.inner.fields]
+            if p.over is not None:
+                names, rows = list(p.sources), p.over.rows(rows)
+            notices += p.notices
+        elif p.parts:
+            answers = [self._evaluate(part, state) for part in p.parts]
+            names, rows = list(p.sources), [tuple(v for part, _ in answers for v in part[0])]
+            notices = list(dict.fromkeys(n for _, said in answers for n in said))
         elif p.values_of is not None:
             values = self._run(lambda: self.engine.values(p.values_of or "", None, MAX_VALUES))
             names, rows = [p.values_of], [(v,) for v, _ in values]
@@ -171,8 +179,7 @@ class Responder:
         elif p.request is None:
             names, rows = list(p.sources), []
         else:
-            request = self._request(p.request)
-            result = self._run(lambda: self.engine.run(request))
+            _, result = self._asked(p, state, lambda request: self._run(lambda: self.engine.run(request)))
             names, rows = list(result.columns), [tuple(r) for r in result.rows]
             notices += [Notice("01000", f"{getattr(n, 'code', 'NOTE')}: {n}", severity="NOTICE") for n in result.notes]
         return _shape(p, names, rows), notices
@@ -190,15 +197,23 @@ class Responder:
         if not model:
             raise Failed(Notice("0A000", "EXPLAIN is answered for a SELECT over the model's table"))
         p = plan(tree, self.table, self.engine.model.calendar)
-        while p.inner is not None:
-            p = p.inner
-        lines = [f"request: {json.dumps(self._request(p.request), ensure_ascii=False, default=str)}"] if p.request is not None else ["no rows"]
-        if p.values_of:
-            lines = [f"the values of {p.values_of}"]
-        elif p.request is not None:
-            c = self.engine.compile(self._request(p.request))
-            lines += c.sql.splitlines() + [f"note {getattr(n, 'code', '')}: {n}" for n in c.notes]
+        lines: list[str] = []
+        for leaf in _leaves(p):
+            if leaf.values_of:
+                lines.append(f"the values of {leaf.values_of}")
+            elif leaf.request is None:
+                lines.append("no rows")
+            else:
+                request, c = self._asked(leaf, state, self.engine.compile)
+                lines += [f"request: {json.dumps(request, ensure_ascii=False, default=str)}", *c.sql.splitlines(), *(f"note {getattr(n, 'code', '')}: {n}" for n in c.notes)]
         return Outcome((Field("QUERY PLAN", TEXT),), tuple((line,) for line in lines), f"EXPLAIN {len(lines)}")
+
+
+def _leaves(p: Plan) -> list[Plan]:
+    """The plans that ask the engine, those of a SELECT over a SELECT inside it."""
+    if p.parts:
+        return [x for part in p.parts for x in _leaves(part)]
+    return _leaves(p.inner) if p.inner is not None else [p]
 
 
 def _shape(p: Plan, names: list[str], rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
@@ -267,48 +282,13 @@ def _literal(v: Any) -> exp.Expr:
     return exp.Literal.string(str(v))
 
 
-def _transaction(word: str, text: str, state: State) -> Outcome:
-    match word:
-        case "BEGIN" | "START":
-            state.tx = "T"
-            return Outcome(None, tag="BEGIN" if word == "BEGIN" else "START TRANSACTION")
-        case "COMMIT" | "END":
-            commit = state.tx != "E"
-            state.tx = "I"
-            return Outcome(None, tag="COMMIT" if commit else "ROLLBACK")
-        case "ROLLBACK" | "ABORT":
-            if re.search(r"(?i)\bto\b", text):
-                state.tx = "T" if state.tx != "I" else "I"
-                return Outcome(None, tag="ROLLBACK")
-            state.tx = "I"
-            return Outcome(None, tag="ROLLBACK")
-        case _:
-            return Outcome(None, tag=word)
-
-
-def _command(word: str, text: str, state: State) -> Outcome:
-    """SET and RESET change the session's settings (SHOW and current_setting() read them; nothing else does)."""
-    if word == "SET":
-        m = re.match(r"(?is)set\s+(?:session\s+|local\s+)?([\w.]+)\s*(?:=|\bto\b)\s*(.+)$", text)
-        if m:
-            name = m[1].lower()
-            value = m[2].strip().strip("'\"")
-            state.session.settings[name] = value
-            state.names[name] = m[1]
-        elif re.match(r"(?is)set\s+(?:session\s+|local\s+)?time\s+zone\s+(.+)$", text):
-            state.session.settings["timezone"] = text.split(None)[-1].strip("'\"")
-        return Outcome(None, tag="SET")
-    tags = {"RESET": "RESET", "DISCARD": "DISCARD ALL", "DEALLOCATE": "DEALLOCATE", "CLOSE": "CLOSE CURSOR", "LISTEN": "LISTEN", "UNLISTEN": "UNLISTEN"}
-    return Outcome(None, tag=tags[word])
-
-
 def _show(text: str, state: State) -> Outcome:
-    name = re.sub(r"(?is)^show\s+", "", text).strip().strip('"').lower()
-    s = state.session.settings
+    name = " ".join(re.sub(r"(?is)^show\s+", "", text).replace('"', "").lower().split())
+    s = state.session.shown()
     if name == "all":
         return Outcome((Field("name", TEXT), Field("setting", TEXT), Field("description", TEXT)),
                        tuple((k, v, "") for k, v in sorted(s.items())), f"SHOW {len(s)}")
-    name = {"transaction isolation level": "transaction_isolation", "time zone": "timezone"}.get(name, name)
+    name = SPELLED.get(name, name)
     if name not in s:
         raise Failed(Notice("42704", f'unrecognized configuration parameter "{name}"'))
     return Outcome((Field(name, TEXT),), ((s[name],),), "SHOW")

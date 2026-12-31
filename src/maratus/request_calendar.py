@@ -9,6 +9,7 @@ from typing import Any
 from .allowed import ISO_DAY, Allowed, _allowed
 from .dates import _periods, _start
 from .errors import QueryError
+from .key_labels import period_labels
 from .model import UNIT_OF, Calendar, Unit
 from .request_periods import RELATIVE, relative_span
 
@@ -21,7 +22,7 @@ SHORT: dict[Unit, tuple[str, re.Pattern[str]]] = {     # the short form of a per
 
 def on_period(d: str, unit: Unit, spec: Any, as_of: dt.date, cal: Calendar) -> Allowed:
     """What a filter on the calendar key `d` allows of the first day of a row's period: a list, `in`, `not`, `between`,
-    `gt`, `lt` and `empty`; no `starts_with` and no `every` (a row has one date)."""
+    `gt`, `gte`, `lt`, `lte` and `empty`; no part of a text and no `every` (a row has one date)."""
     shaped = dict(spec) if isinstance(spec, dict) else {"in": spec}
     for key in ("in", "not"):
         if key in shaped:
@@ -32,12 +33,12 @@ def on_period(d: str, unit: Unit, spec: Any, as_of: dt.date, cal: Calendar) -> A
         return v if v is None or isinstance(v, (list, dict)) else _days_of(d, unit, v, as_of, cal, several=False)[0]
     if isinstance(b := shaped.get("between"), list):
         shaped["between"] = [one(v) for v in b]
-    for key in ("gt", "lt"):
+    for key in ("gt", "gte", "lt", "lte"):
         if key in shaped:
             shaped[key] = one(shaped[key])
     a = _allowed(d, shaped)
-    if a.prefix is not None or a.every:
-        raise QueryError(f"filters.{d}: a period of a date: in, not, between, gt, lt or empty, not {'starts_with' if a.prefix is not None else 'every'}")
+    if odd := a.of_text:
+        raise QueryError(f"filters.{d}: a period of a date: in, not, between, gt, gte, lt, lte or empty, not {odd}")
     return a
 
 
@@ -46,8 +47,8 @@ def _days_of(d: str, unit: Unit, v: Any, as_of: dt.date, cal: Calendar, several:
     `in`, `not` and a plain list take (`several`)."""
     if v is None or v == "":
         return [v]                  # refused by _allowed, as any empty value
-    short = SHORT.get(unit)
-    forms = f"its first day (YYYY-MM-DD){f', {short[0]}' if short else ''} or a period counted back from as_of ('this {unit}', 'last 3 {unit}s')"
+    short, named = SHORT.get(unit), period_labels(unit, cal)
+    forms = f"its first day (YYYY-MM-DD){f', {short[0]}' if short else f', its label ({named.label(_start(unit, as_of, cal))})' if named else ''} or a period counted back from as_of ('this {unit}', 'last 3 {unit}s')"
     refused = QueryError(f"filters.{d}: a {d} is written as {forms.replace('_', ' ')}, not {v!r}")
     if unit == "year" and isinstance(v, int) and not isinstance(v, bool):
         v = str(v)
@@ -58,6 +59,8 @@ def _days_of(d: str, unit: Unit, v: Any, as_of: dt.date, cal: Calendar, several:
         try:
             if ISO_DAY.fullmatch(v):
                 day = dt.date.fromisoformat(v)
+            elif named is not None and (first := named.first_day(v)) is not None:
+                day = first
             elif short and (m := short[1].fullmatch(v)):
                 month = int(m[2]) if unit == "month" else 3 * int(m[2]) - 2 if unit == "quarter" else 1
                 day = dt.date(int(m[1]), month, 1)

@@ -1,0 +1,36 @@
+{
+  "statements": {
+    "acquisition: cac_payback": {"duckdb": [4203, 10, {"ad_spend": 1, "customers": 2, "orders": 1}], "postgres": [4579, 10, {"ad_spend": 1, "customers": 2, "orders": 1}], "clickhouse": [5497, 10, {"ad_spend": 1, "customers": 2, "numbers": 1, "orders": 1}]},
+    "shop: arpu_of_the_first_week_by_cohort": {"duckdb": [2213, 6, {"customers": 2, "orders": 1}], "postgres": [2400, 6, {"customers": 2, "orders": 1}], "clickhouse": [2678, 5, {"customers": 2, "orders": 1}]},
+    "shop: by orders in the visit, one month, one country": {"duckdb": [2159, 3, {"customers": 2, "orders": 3}], "postgres": [2186, 4, {"customers": 2, "orders": 3}], "clickhouse": [2747, 3, {"customers": 2, "orders": 3}]},
+    "shop: cohort_arpu": {"duckdb": [4386, 10, {"customers": 2, "orders": 1}], "postgres": [4980, 10, {"customers": 2, "orders": 1}], "clickhouse": [6087, 9, {"customers": 2, "orders": 1}]},
+    "shop: cohorts with 1% trimmed": {"duckdb": [5649, 10, {"campaigns": 2, "customers": 2, "orders": 1}], "postgres": [6612, 10, {"campaigns": 2, "customers": 2, "orders": 1}], "clickhouse": [6655, 9, {"campaigns": 2, "customers": 2, "orders": 1}]},
+    "shop: cohorts: arpu and retention": {"duckdb": [4715, 8, {"campaigns": 2, "customers": 2, "orders": 1}], "postgres": [5385, 8, {"campaigns": 2, "customers": 2, "orders": 1}], "clickhouse": [4876, 7, {"campaigns": 2, "customers": 2, "orders": 1}]},
+    "shop: conversion_of_the_first_week_by_signup": {"duckdb": [2100, 6, {"customers": 2}], "postgres": [2287, 6, {"customers": 2}], "clickhouse": [2409, 5, {"customers": 2}]},
+    "shop: distinct buyers by country": {"duckdb": [1002, 3, {"customers": 1, "orders": 1}], "postgres": [1002, 3, {"customers": 1, "orders": 1}], "clickhouse": [1091, 3, {"customers": 1, "orders": 1}]},
+    "shop: funnel_by_channel": {"duckdb": [2407, 4, {"campaigns": 1, "events": 1}], "postgres": [2445, 4, {"campaigns": 1, "events": 1}], "clickhouse": [2438, 4, {"campaigns": 1, "events": 1}]},
+    "shop: monthly": {"duckdb": [1493, 5, {"orders": 1}], "postgres": [1783, 6, {"orders": 2}], "clickhouse": [2274, 6, {"orders": 2}]},
+    "shop: revenue and average order by month": {"duckdb": [2054, 5, {"campaigns": 1, "orders": 1}], "postgres": [1998, 5, {"campaigns": 1, "orders": 1}], "clickhouse": [2257, 4, {"campaigns": 1, "orders": 1}]},
+    "shop: revenue_of_the_first_quarter": {"duckdb": [1219, 4, {"orders": 1}], "postgres": [1194, 4, {"orders": 1}], "clickhouse": [1505, 4, {"orders": 1}]},
+    "shop: revenue_per_buyer_by_day": {"duckdb": [1354, 5, {"orders": 1}], "postgres": [1729, 6, {"orders": 2}], "clickhouse": [2231, 6, {"orders": 2}]},
+    "shop: six measures at once": {"duckdb": [10409, 16, {"ad_spend": 1, "campaigns": 4, "customers": 2, "orders": 1}], "postgres": [12203, 16, {"ad_spend": 1, "campaigns": 4, "customers": 2, "orders": 1}], "clickhouse": [13026, 15, {"ad_spend": 1, "campaigns": 4, "customers": 2, "orders": 1}]},
+    "shop: two facts: revenue, spend, roas by month and channel": {"duckdb": [2140, 6, {"ad_spend": 1, "campaigns": 2, "orders": 1}], "postgres": [2462, 6, {"ad_spend": 1, "campaigns": 2, "orders": 1}], "clickhouse": [2349, 5, {"ad_spend": 1, "campaigns": 2, "orders": 1}]}
+  },
+  "duckdb": "2.0.1",
+  "scans": {
+    "shop: arpu_of_the_first_week_by_cohort": {"customers": 2, "orders": 1},
+    "shop: by orders in the visit, one month, one country": {"customers": 2, "orders": 3},
+    "shop: cohort_arpu": {"customers": 2, "orders": 1},
+    "shop: cohorts with 1% trimmed": {"campaigns": 2, "customers": 2, "orders": 1},
+    "shop: cohorts: arpu and retention": {"campaigns": 2, "customers": 2, "orders": 1},
+    "shop: conversion_of_the_first_week_by_signup": {"customers": 2},
+    "shop: distinct buyers by country": {"customers": 1, "orders": 1},
+    "shop: funnel_by_channel": {"campaigns": 1, "events": 1},
+    "shop: monthly": {"orders": 1},
+    "shop: revenue and average order by month": {"campaigns": 1, "orders": 1},
+    "shop: revenue_of_the_first_quarter": {"orders": 1},
+    "shop: revenue_per_buyer_by_day": {"orders": 1},
+    "shop: six measures at once": {"ad_spend": 1, "campaigns": 4, "customers": 2, "orders": 1},
+    "shop: two facts: revenue, spend, roas by month and channel": {"ad_spend": 1, "campaigns": 2, "orders": 1}
+  }
+}

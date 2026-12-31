@@ -125,7 +125,7 @@ def test_rows_without_the_date_a_measure_follows_are_said(fact, date, said, tmp_
     """Three tickets, two of them closed: January holds 2, and the third is told of whichever way the model says the date of closing: 1 row, not the 0 of
     the date of opening. Not without a period, not of a measure by the date every ticket has, and the same from a profile kept in a file."""
     engine = _tickets(fact, date)
-    want = [f"{said}: 1 row has no date (by the data profile): no period holds them, so the answer leaves them out"]
+    want = [f"{said}: 1 row has no date (by the data profile, over the whole history): no period holds them, so the answer leaves them out"]
 
     def told(engine: Engine, request: dict[str, Any]) -> list[str]:
         return [str(n) for n in engine.run(request).notes if n.code == "ROWS_WITHOUT_DATE"]

@@ -4,7 +4,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from .calendars import days, last_day, part_value, trunc, whole_units
+from .calendars import days, last_day, moved, part_value, trunc, whole_units
+from .nodes import step_of
 from .shrinking import shrunk
 from .vocabulary import CLOCKS, GRAINS, PARTS, PER_OWN, Refused
 
@@ -75,16 +76,20 @@ class Calculations:
         return [*self.clocks(), *(j for j, d in enumerate(self.names()) if j >= len(self.by) and d in CLOCKS)]
 
     def places(self) -> list[int]:
-        """The keys of `by` a row's place in time is read from: the first step of life or axis, else those of the rows' date (and the clock) that no
+        """The keys of `by` a row's place in time is read from: the steps of life or the keys of the axis, whichever stands first, else those of the rows' date (and the clock) that no
         other of them tells, else of the date of a cohort. More than one: they cut each other."""
         life = [j for j, d in enumerate(self.by) if d in self.steps or d in self.m.axes]
-        if life:
-            return life[:1]
+        if life:                    # of the life, or of the axis, whose key stands first
+            count = lambda j: None if self.by[j] in self.steps else self.m.axes[self.by[j]][0].name
+            return self.untold([j for j in life if count(j) == count(life[0])])
         clocks = self.timed()
         rows = [j for j, d in enumerate(self.names()) if d in GRAINS or j in clocks]
         moved = [j for j, d in enumerate(self.by) if d.startswith(PER_OWN)]
         cohorts = [j for j, d in enumerate(self.by) if d.startswith("cohort_") and d[7:] in GRAINS]
-        found = rows or moved or cohorts
+        return self.untold(rows or moved or cohorts)
+
+    def untold(self, found: list[int]) -> list[int]:
+        """Those of these keys that no other of them tells; of two that tell each other the first."""
         return [j for j in found if not any(i != j and self.told(i, j) and (i < j or not self.told(j, i)) for i in found)]
 
     def along(self) -> int | None:
@@ -116,9 +121,40 @@ class Calculations:
         """Whether a row's period at the key `a` of `by` says its value at the key `k`: both of the row's date (or of its cohort's), and every period of
         `a` from 2010 to 2040 has one value of `k` on its first and on its last day. An hour says its day, and all that a day says."""
         x, y = self.names()[a], self.names()[k]
+        if x in self.steps and y in self.steps:
+            asked = (x, y, *(d for d in self.by if d.startswith("cohort_")))
+            if asked not in self.says:
+                self.says[asked] = self.one_step(x, y)
+            return self.says[asked]
+        if x in self.m.axes and y in self.m.axes:
+            (one, unit), (other, longer) = self.m.axes[x], self.m.axes[y]
+            return x == y or (one.name == other.name and (unit, longer) == ("day", "week"))
         if (x, y) not in self.says:            # thirty years of days: once for each pair of keys
             self.says[x, y] = self.one_value(a, k)
         return self.says[x, y]
+
+    def one_step(self, x: str, y: str) -> bool:
+        """Whether every step x of a life lies in one step y. Counted in days: looked at day by day, thirty years. By the calendar: month by month over five
+        years, for the lives that start in one period of a cohort key of `by`, whatever that period (any life without one); of the two kinds, none."""
+        one, other = self.steps[x], self.steps[y]
+        if isinstance(one, str) != isinstance(other, str):
+            return False
+        born = dt.date(2026, 1, 1)
+        if not isinstance(one, str):
+            pairs = {(step_of(one, born + dt.timedelta(days=n), born), step_of(other, born + dt.timedelta(days=n), born)) for n in range(11_000)}
+            of = [a for a, b in pairs if a is not None and b is not None]
+            return len(of) == len(set(of))
+
+        def apart(starts: list[dt.date]) -> bool:
+            of: dict[Any, set] = {}
+            for start in starts:
+                for n in range(60):
+                    day = moved(trunc("month", start), n, "month")
+                    of.setdefault(step_of(one, day, start), set()).add(step_of(other, day, start))
+            return all(len(v) == 1 for v in of.values())
+        year = days(born, dt.date(2026, 12, 31))
+        grains = [d[7:] for d in self.by if d.startswith("cohort_") and d[7:] in GRAINS]
+        return any(all(apart(list(period)) for period in {(trunc(g, day), last_day(g, trunc(g, day))) for day in year}) for g in grains) or apart([d for d in year if d.day == 1])
 
     def one_value(self, a: int, k: int) -> bool:
         x, y = self.names()[a], self.names()[k]

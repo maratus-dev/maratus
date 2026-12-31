@@ -275,4 +275,5 @@ cannot change a threshold, which is part of what the measure means.
 1.01 where the floats add up to 1.00499999999999989, a half away from zero, the same on all seven databases. `sort`,
 `limit`, `having` and `rank` read the rounded value, so two rows equal to the cent are equal. Formulas and nested
 measures read the value as computed (no profit made of rounded parts), a total is counted and then rounded, and `@share`
-and `@relative_change` are not rounded ([why](design/rounding.md)).
+and `@relative_change` are not rounded ([why](design/rounding.md)). `round(x, 2)` in a formula gives the same number as the key. `units: {EUR: {round: 2}}` at the top of the model gives every measure in
+euros its two places. Where the rounded rows of a sum add up to another number than its total, the note `TOTAL_ROUNDED` says so with both.

@@ -66,11 +66,12 @@ def _mapping(value: Any, what: str, keys: tuple[str, ...] | None = None, hint: s
 
 MODEL_KEYS = {                     # every key a model reads, by section: any other key is refused (docs/reference.md)
     "model": ("extends", "map", "except", "name", "as_of_lag", "min_group", "tables", "entity", "entities", "facts", "dimensions", "measures", "funnels", "modifiers", "controls", "saved",
-              "rollups", "samples", "parameters", "calendar", "watermark", "timezone", "experiments"),
+              "rollups", "samples", "parameters", "calendar", "watermark", "timezone", "experiments", "units"),
     "sample": ("fraction", "facts", "whole", "description"),
+    "unit": ("round",),
     "sample whole": ("measure", "above_quantile", "above_value"),
     "experiment": ("table", "entity", "variant", "exposed", "control", "split", "where", "ends", "cuped", "sequential", "loaded_at", "description"),
-    "calendar": ("week_start", "fiscal_year_start", "retail"),
+    "calendar": ("week_start", "fiscal_year_start", "retail", "year_named"),
     "retail calendar": ("weeks", "year_end", "week_start", "year_ends"),
     "table": ("key", "bridge", "table", "source", "hierarchy", "joins", "columns", "zoned", "zone", "missing", "private", "orphans", "groups", "union", "sql"),
     "table groups": ("of", "per", "columns", "where", "order"),
@@ -277,7 +278,7 @@ WITHIN_OF: dict[str, Within] = {"minute": "minute", "hour": "hour", "day": "day"
 
 SECTIONS = {"measure": "measures", "dimension": "dimensions", "fact": "facts", "modifier": "modifiers", "funnel": "funnels",
             "control": "controls", "saved": "saved", "table": "tables", "rollup": "rollups", "sample": "samples",
-            "parameter": "parameters", "experiment": "experiments"}
+            "parameter": "parameters", "experiment": "experiments", "unit": "units"}
 
 
 def _at(e: ModelError, path: str | Path, line: int | None) -> ModelError:
@@ -356,4 +357,9 @@ def _calendar(raw: Any) -> Calendar:
                              "one nearest the end of year_end)")
         retail = Retail(PATTERNS[str(weeks)], _month(r.get("year_end", "january"), "calendar: retail: year_end"),
                         _weekday(r.get("week_start", "sunday"), "calendar: retail: week_start"), "last" if ends == "last" else "nearest")
-    return Calendar(week, fiscal, retail)
+    named = v.get("year_named")
+    if named not in (None, "end", "start"):
+        raise ModelError("calendar: year_named: end (a year is named by the calendar year it ends in: FY2026 ends in 2026) or start (by the one it starts in)")
+    if named is not None and fiscal is None and retail is None:
+        raise ModelError("calendar: year_named names the years of `fiscal_year_start` or `retail`, and the calendar has neither")
+    return Calendar(week, fiscal, retail, None if named is None else "end" if named == "end" else "start")

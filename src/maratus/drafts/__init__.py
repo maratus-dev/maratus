@@ -17,11 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from ..model import Model
+from ..quack import opened
 from ..reconcile import Reconciliation
 from .exprs import Unread
 from .history import read_history
 from .log import Entry, LogError, read_log
 from .mine import Definition, Plan, Source, mine
+from .missed import easily_missed
 from .model import Dropped, loaded, model_of
 from .parse import Query, read_query
 from .readings import Reading, readings
@@ -46,6 +48,7 @@ class Draft:
     dropped: tuple[Dropped, ...]
     entries: int
     readings: tuple[Reading, ...] = ()     # other readings of the queries, with their numbers: never verified
+    missed: tuple[tuple[str, tuple[int, ...]], ...] = ()       # what queries do that is easily missed, and which
 
     def yaml(self) -> str:
         """The model file: the draft's entries, a comment with the sources and certainty above each."""
@@ -57,7 +60,7 @@ class Draft:
         read = self._read()
         counts = {"entries": self.entries, "read": read, "unread": len(self.plan.unread), "skipped": self.entries - read - len(self.plan.unread)}
         return report(self.title, self.plan, self.model, self.said, self.disagreements, str(self.reconciliation) if self.reconciliation is not None else "",
-                      counts, self.skipped, [(d.section, d.name, d.error) for d in self.dropped], self.readings)
+                      counts, self.skipped, [(d.section, d.name, d.error) for d in self.dropped], self.readings, self.missed)
 
     @property
     def ok(self) -> bool:
@@ -75,11 +78,11 @@ def draft(log: str | Path | Iterable[Mapping[str, Any] | str], con: Any, dialect
     """The draft of a query log (a file: .jsonl, .json, .csv or .sql; or the entries already read) over the tables of a
     DuckDB connection or file the queries read. `dialect`: the SQL of the log, as sqlglot names it."""
     if isinstance(con, (str, Path)):
-        import duckdb
-        con = duckdb.connect(str(con), read_only=True)
+        con = opened(con)
     entries, skipped = read_log(log)
     db = Tables(con)
     qs, unread = _read(entries, db, dialect)
+    missed = _missed(entries, db, dialect)
     plan = mine(qs, db, dialect)
     plan.unread[:0] = unread
     raw, built, dropped = loaded(model_of(plan))
@@ -95,7 +98,7 @@ def draft(log: str | Path | Iterable[Mapping[str, Any] | str], con: Any, dialect
     said = _said(plan, reconciliation)
     title = Path(log).name if isinstance(log, (str, Path)) else "a query log"
     gone = [(s.n, s.reason) for s in skipped] + [(e.n, why) for e, why in plan.unread]
-    return Draft(title, raw, built, plan, said, reconciliation, disagreements, tuple(sorted(gone)), tuple(dropped), len(entries) + len(skipped), other)
+    return Draft(title, raw, built, plan, said, reconciliation, disagreements, tuple(sorted(gone)), tuple(dropped), len(entries) + len(skipped), other, missed)
 
 
 def _read(entries: list[Entry], db: Tables, dialect: str) -> tuple[list[Query], list[tuple[Entry, str]]]:
@@ -113,6 +116,16 @@ def _read(entries: list[Entry], db: Tables, dialect: str) -> tuple[list[Query], 
         except Unread as why:
             unread.append((e, str(why)))
     return qs, unread
+
+
+def _missed(entries: list[Entry], db: Tables, dialect: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """What the queries of the log do that is easily missed, also those not read, each with the queries it is true of."""
+    by_text = {" ".join(e.text.split()): easily_missed(e.text, db, dialect) for e in {" ".join(e.text.split()): e for e in entries}.values()}
+    out: dict[str, list[int]] = {}
+    for e in entries:
+        for said in by_text[" ".join(e.text.split())]:
+            out.setdefault(said, []).append(e.n)
+    return tuple((said, tuple(ns)) for said, ns in out.items())
 
 
 def _disagreements(engine: Any, plan: Plan, raw: dict[str, Any]) -> list[Disagreement]:

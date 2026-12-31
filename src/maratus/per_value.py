@@ -19,6 +19,7 @@ from .dialect import DuckDB
 from .model import Model, lived
 from .model.params import reads
 from .notes import Note
+from .orphans import Hoisted
 from .probe import probe_of
 from .request import OTHER, Query
 from .request_answer import RollupUse
@@ -26,6 +27,8 @@ from .resolve import Inst, Resolver
 from .row_notes import RowChecks
 from .statement_types import Drafted
 from .totals import _order
+from .warned import Counting, NotRanked, OfValue
+from .warned import names as columns_of
 from .written_once import written_once
 
 T = TypeVar("T", bound=Hashable)
@@ -41,16 +44,21 @@ def stacked(ready: Sequence[tuple[Model, Query]], q: Query, parts: Sequence[Bran
     names = [p for p, _ in q.over]
     others = first.columns[len(one.by):]
     given = [{p: _value(v, model.parameters[p].values) for p, v in zip(names, values, strict=True)} for values, _ in parts]
+    rests = [x.rest for _, x in parts]
+    labels = [", ".join(f"{p} {v}" for p, v in zip(names, values, strict=True)) for values, _ in parts]
+    counted = _counted([x.counted for _, x in parts], labels) if d.writes_once else None
     rows = t.union_all([_part(q, of, x.statement, others) for of, (_, x) in zip(given, parts, strict=True)])
     merge = OTHER in others
     columns = (*q.by, *others)
     answer = t.select([t.star()], t.subquery(rows, "u"), order_by=_order(q, merge), limit=q.limit)
-    if d.writes_once:              # the rows of the facts the values read alike, once
+    if d.writes_once and counted is None:              # the rows of the facts the values read alike, once
         written_once(days_first(answer))
-    probe = probe_of(model, _probed(model, one, names), tables, d, answer, columns, merge, (), known, asked=q)
+    probe = probe_of(model, _probed(model, one, names), tables, d, answer, columns, merge, (), known, counted, asked=q)
     looked, sent = probe if probe is not None else (None, None)
-    rests = [x.rest for _, x in parts]
-    labels = [", ".join(f"{p} {v}" for p, v in zip(names, values, strict=True)) for values, _ in parts]
+    if counted is not None:         # the counts read the rows the answers have: written once for both, from the copies of each
+        written_once(days_first(answer))
+        if sent is not None:
+            written_once(days_first(sent))
 
     def every(of: Callable[[Any], Sequence[Any]]) -> tuple[Any, ...]:
         return tuple(dict.fromkeys(x for r in rests for x in of(r)))
@@ -61,9 +69,27 @@ def stacked(ready: Sequence[tuple[Model, Query]], q: Query, parts: Sequence[Bran
         return replace(u, rows=at)
     return Drafted(answer, sent, replace(
         first, columns=columns, notes=tuple(notes), keys=q.by, rollups=tuple(_labelled([r.rollups for r in rests], labels, rolled)), probe=looked,
-        reads=every(lambda r: r.reads), in_lives=every(lambda r: r.in_lives), from_anchor=every(lambda r: r.from_anchor), own_dated=every(lambda r: r.own_dated), entity_values=every(lambda r: r.entity_values), summed=every(lambda r: r.summed), compared=every(lambda r: r.compared), lookups=every(lambda r: r.lookups), windows=every(lambda r: r.windows), lived=every(lambda r: r.lived), told=every(lambda r: r.told),
+        reads=every(lambda r: r.reads), in_lives=every(lambda r: r.in_lives), from_anchor=every(lambda r: r.from_anchor), own_dated=every(lambda r: r.own_dated), entity_values=every(lambda r: r.entity_values), summed=every(lambda r: r.summed), compared=every(lambda r: r.compared), lookups=every(lambda r: r.lookups), windows=every(lambda r: r.windows), lived=every(lambda r: r.lived), told=every(lambda r: r.told), beside=every(lambda r: r.beside),
         apart=tuple(a for a in rests[0].apart if all(a in r.apart for r in rests)),
         parts=tuple((f, tuple(dict.fromkeys(p for r in rests for g, ps in r.parts if g == f for p in ps))) for f in every(lambda r: [g for g, _ in r.parts])), checks=checks))
+
+
+def _counted(beside: Sequence[Hoisted | None], labels: Sequence[str]) -> Hoisted | None:
+    """What the notes of each value's answer need counted (statement_warned.py), each with the CTEs of that answer, which it reads. Not the rows a trim does not
+    rank: their note is one for all the values."""
+    out = Hoisted()
+    for h, at in zip(beside, labels, strict=True):
+        if h is None or h.main is None:
+            continue
+
+        def own(x: exp.Select, h: Hoisted = h) -> exp.Subquery:
+            return t.subquery(t.with_(x.copy(), *(c.copy() for c in h.withs), recursive=h.recursive), "e")
+        for c in h.warned:
+            if not isinstance(c.what, (NotRanked, OfValue)):
+                columns = zip(c.select.expressions, columns_of(len(out.warned), c.what), strict=True)         # named by their place among all
+                out.warned.append(Counting(t.select([t.alias(t.col(x.alias_or_name, "e"), n) for x, n in columns], own(c.select)), OfValue(c.what, at, len(labels))))
+        out.empties += [replace(e, source=own(t.select([t.star()], e.source, where=e.where)), where=t.compare(t.lit(1), "=", t.lit(1))) for e in h.empties]
+    return out if out.warned or out.empties else None
 
 
 def _part(q: Query, given: Mapping[str, exp.Expr], statement: exp.Expr, others: Sequence[str]) -> exp.Select:

@@ -10,7 +10,7 @@ from typing import Any
 from sqlglot import exp
 
 from .contexts import _RETAIL_GRAINS, _Ctx, _Inst, _parse_formula
-from .expressions import _and, _cmp, _eval_sql, _fn, _or, _truth
+from .expressions import _and, _cmp, _eval_sql, _fn, _or, _round, _truth
 from .periods import _start_of
 from .values import NotCovered, _allowed, _passes, _plain
 
@@ -97,7 +97,8 @@ def _eval_formula_ast(node: exp.Expression, env: dict[str, Any]) -> Any:
             return _fn("abs", [_eval_formula_ast(node.this, env)])
         case exp.Round():
             dec = _eval_formula_ast(node.args["decimals"], env) if node.args.get("decimals") is not None else 0
-            return _fn("round", [_eval_formula_ast(node.this, env), dec])
+            v = _eval_formula_ast(node.this, env)
+            return None if v is None else float(_round(_round(float(v), int(dec) + 6), int(dec)))        # a half told to six places more (section 5)
         case exp.Cast():
             return _eval_sql(node, {**env})
         case exp.Anonymous():

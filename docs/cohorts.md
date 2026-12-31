@@ -59,7 +59,7 @@ row of the cohort month that `as_of` cuts through that is a part of the cohort (
 that row (as Amplitude's and Mixpanel's asterisk), and the share of the cohort behind the value is `lived(x, w)`, the
 word that writes out `new_customers@D90 / nullif(new_customers, 0)` (Amplitude's "n of N users"): `lived(arpu@D90,
 new_customers)`. Where the answer has no row for the younger customers, or no cohort key at all (`arpu@D90` alone, or by country), the note
-`YOUNG_COHORTS` says after which day they are not counted. Amplitude and Mixpanel average a step of the triangle over the
+`YOUNG_COHORTS` says after which day they are not counted; it stands beside `PARTLY_LIVED` where the months after the row it names have no row. Amplitude and Mixpanel average a step of the triangle over the
 complete cohorts, weighted by their size; `average` does the same in every cohort's row, over every cohort key of `by`
 (by `cohort_month` and `cohort_week` at once, over the cells of both keys):
 

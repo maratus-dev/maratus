@@ -112,7 +112,7 @@ def aggregate(node: exp.Expr, fact: str, same: dict[Col, Col]) -> Agg | None:
 def _kind(inner: exp.Expr) -> tuple[str | None, exp.Expr | None]:
     if isinstance(inner, exp.Count):
         arg = inner.this
-        if arg is None or isinstance(arg, exp.Star):
+        if arg is None or isinstance(arg, (exp.Star, exp.Literal)):          # count(1) is count(*)
             return "count", None
         if isinstance(arg, exp.Distinct):
             if len(arg.expressions) != 1:

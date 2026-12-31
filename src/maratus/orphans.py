@@ -87,14 +87,16 @@ def counted_through(answer: exp.Expr, tally: Hoisted | None, change: Callable[[e
     """`change` (written_once) on the answer, what the statement `run` sends counts beside it standing in the marked WITH meanwhile: a count reads a part's CTE by its name,
     and `change` may move that CTE under another one."""
     marked = [w for w in answer.find_all(exp.With) if w.meta.get(LIFTED)]
-    if tally is None or not tally.warned or len(marked) != 1:
+    if tally is None or not (tally.warned or tally.empties) or len(marked) != 1:
         change(answer)
         return
     held = [t.cte(f"__counted{n}", w.select) for n, w in enumerate(tally.warned)]
-    marked[0].set("expressions", [*marked[0].expressions, *held])
+    left = [t.cte(f"__left{n}", t.select([t.lit(1)], e.source, where=e.where)) for n, e in enumerate(tally.empties)]          # no `*`: rows read whole are not shared (written_once)
+    marked[0].set("expressions", [*marked[0].expressions, *held, *left])
     change(answer)
     tally.warned[:] = [replace(w, select=c.this) for w, c in zip(tally.warned, held, strict=True)]
-    for c in held:
+    tally.empties[:] = [replace(e, source=c.this.args["from_"].this, where=c.this.args["where"].this) for e, c in zip(tally.empties, left, strict=True)]
+    for c in (*held, *left):
         c.pop()
 
 
@@ -103,14 +105,14 @@ def lifted(answer: exp.Expr, tally: Hoisted) -> Hoisted | None:
     answer without them, which reads them from around it (the statements of the total rows write their own, of the same names, inside theirs)."""
     main = answer.copy()
     marked = [w for w in main.find_all(exp.With) if w.meta.get(LIFTED)]
-    if not tally.warned or len(marked) != 1 or not isinstance(main, exp.Select) or marked[0].parent is main:
+    if not (tally.warned or tally.empties) or len(marked) != 1 or not isinstance(main, exp.Select) or marked[0].parent is main:
         return None
     (own,) = marked
     assert own.parent is not None
     own.parent.set("with_", None)
     around = t.ctes_of(main)           # what the statements of the answer read alike, written before them (written_once.py)
     main.set("with_", None)
-    return Hoisted(withs=[*around, *own.expressions], recursive=bool(own.args.get("recursive")), main=main, warned=tally.warned)
+    return Hoisted(withs=[*around, *own.expressions], recursive=bool(own.args.get("recursive")), main=main, warned=tally.warned, empties=tally.empties)
 
 
 def dims_through(model: Model, fact: Fact, hop: Hop) -> tuple[str, ...]:
@@ -159,6 +161,36 @@ def _made_of_it(model: Model, fact: Fact, h: Hop) -> bool:
         return False
     src = model.facts[g.of]
     return (src.table, src.date, src.watermark) == (fact.table, fact.date, fact.watermark)
+
+
+_FILTERED: ContextVar[list[tuple[str, Hop, str]] | None] = ContextVar("orphan_filters", default=None)
+
+
+@contextmanager
+def filtered_joins() -> Iterator[list[tuple[str, Hop, str]]]:
+    """(fact, join, dimension) of the request's filters that keep no row whose key finds no row of the joined table, for the statements compiled inside the block."""
+    joins: list[tuple[str, Hop, str]] = []
+    token = _FILTERED.set(joins)
+    try:
+        yield joins
+    finally:
+        _FILTERED.reset(token)
+
+
+def filters_read(b: _Builder, insts: Sequence[Inst]) -> None:
+    """Records the joins the request's filters read a column through where a row without a value does not pass (`channel: paid`; not `not: [paid]`, which keeps it):
+    the rows whose key finds no row are left out before any part could count them, whatever the dimension's SQL makes of empty columns (SEMANTICS section 2)."""
+    if (found := _FILTERED.get()) is None:
+        return
+    for i in insts:
+        if b.nest(i) or b.missing(i)[1]:
+            continue
+        f = b.fact(i)
+        for d, a in b.filters(i):
+            x = b.m.dimensions.get(d)
+            if x is None or x.table == f.table or not a.needs_value():
+                continue
+            found.extend((f.name, h, d) for h in fact_orphan_hops(b.m, f, [d]))
 
 
 _JOINED: ContextVar[list[tuple[str, Hop]] | None] = ContextVar("orphan_joins", default=None)
@@ -214,6 +246,15 @@ def uncounted(model: Model, joins: Sequence[tuple[str, Hop]], counted: Collectio
     own = {(counted_as(model, model.facts[f], h), h) for f, h in counted}
     left = dict.fromkeys((counted_as(model, model.facts[fact], h), h) for fact, h in joins)
     return tuple((fact, h) for fact, h in left if (fact, h) not in own and told_of(model, model.facts[fact], h))
+
+
+def left_by_filters(model: Model, found: Sequence[tuple[str, Hop, str]]) -> tuple[tuple[str, Hop, tuple[str, ...]], ...]:
+    """The joins of `filtered_joins` as the data profile counts them, each with the filters' dimensions."""
+    out: dict[tuple[str, Hop], dict[str, None]] = {}
+    for fact, h, d in found:
+        if told_of(model, f := model.facts[fact], h):
+            out.setdefault((counted_as(model, f, h), h), {})[d] = None
+    return tuple((fact, h, tuple(ds)) for (fact, h), ds in out.items())
 
 
 def counted_as(model: Model, fact: Fact, h: Hop) -> str:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from sqlglot import exp
@@ -20,10 +20,13 @@ from sqlglot.optimizer.merge_subqueries import merge_subqueries
 from sqlglot.optimizer.qualify import qualify
 
 from ..model import Calendar
+from .clauses import check, limit_of, offset_of
 from .conditions import having, is_false, where
 from .messages import Field
+from .outer import inlined, key_aggregates, nulls_first, outer
 from .pgtypes import FLOAT8, PgType
-from .reading import Build, Refused, column, whole
+from .plans import Order, Plan, with_top
+from .reading import Build, Refused, column
 from .table import Table, date_key
 
 WRAPPERS = ("measure", "agg", "aggregate")          # Cube's MEASURE(), Snowflake's AGG(), Looker's AGGREGATE(): the measure itself
@@ -31,28 +34,6 @@ ALLOWED: dict[str, tuple[str, ...]] = {       # Cube's rule: the aggregate funct
     "sum": ("sum",), "count": ("count", "sum"), "count_distinct": ("count_distinct",), "min": ("min",), "max": ("max",), "avg": ("avg",),
     "number": ("sum", "avg", "min", "max")}
 SAY = {"sum": "a sum", "count": "a count", "count_distinct": "a distinct count", "min": "a minimum", "max": "a maximum", "avg": "an average"}
-
-
-@dataclass(frozen=True, slots=True)
-class Order:
-    source: str            # the answer's column
-    desc: bool
-    nulls_first: bool
-
-
-@dataclass(frozen=True, slots=True)
-class Plan:
-    """How to answer a SELECT: a request to the engine (or the values of one dimension), then which column of the answer
-    each output column is, the order, offset and limit. `request` None: no rows (WHERE false, LIMIT 0)."""
-    fields: tuple[Field, ...]
-    sources: tuple[str, ...]
-    request: dict[str, Any] | None = None
-    values_of: str | None = None
-    order: tuple[Order, ...] = ()
-    offset: int = 0
-    limit: int | None = None
-    distinct: bool = False
-    inner: Plan | None = None              # an outer SELECT over this one: its columns are the inner's fields
 
 
 def output_names(sel: exp.Select) -> list[str]:
@@ -80,10 +61,10 @@ def plan(tree: exp.Expr, table: Table, calendar: Calendar, describe: bool = Fals
     """The plan of a SELECT over the model's table (`describe`: only its columns are needed, WHERE is not read)."""
     if not isinstance(tree, exp.Select):
         raise Refused("only a SELECT over the model's table is answered (no UNION, INTERSECT or EXCEPT)")
-    if tree.args.get("with"):
-        raise Refused("WITH is not supported: write the query as a SELECT over the table, or a SELECT over a SELECT")
+    tree = inlined(tree)
     if any(s.args.get("joins") or s.args.get("laterals") for s in tree.find_all(exp.Select)):
         raise Refused("joins are not supported: the model's table already holds every dimension and measure")
+    check(tree)
     star = any(isinstance(p, exp.Star) or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star)) for p in tree.expressions)
     if star and _source(tree) is not None:
         return _star(tree, table)
@@ -98,6 +79,8 @@ def plan(tree: exp.Expr, table: Table, calendar: Calendar, describe: bool = Fals
     except OptimizeError as e:
         raise _unresolved(str(e), table) from e
     assert isinstance(q, exp.Select)
+    if star:                                            # over an inner SELECT: its columns, which qualify wrote out
+        names = [p.alias_or_name for p in q.expressions]
     return _plan(q, names, table, calendar, describe)
 
 
@@ -130,9 +113,8 @@ def _star(sel: exp.Select, table: Table) -> Plan:
     """SELECT * reads every column: a tool reading the table's shape (LIMIT 0, WHERE false) gets the columns and no rows;
     rows would group by every dimension at once, which no question asks."""
     fields = tuple(Field(c.name, c.type) for c in table.columns)
-    lim = sel.args.get("limit")
     where = sel.args.get("where")
-    if (lim is not None and whole(lim.expression, "LIMIT") == 0) or (where is not None and is_false(where.this)):
+    if limit_of(sel) == 0 or (where is not None and is_false(where.this)):
         return Plan(fields, tuple(c.name for c in table.columns))
     raise Refused(f"SELECT * would break every measure down by all {sum(c.kind != 'measure' for c in table.columns)} keys at once: "
                   "name the dimensions and measures, as in SELECT country, MEASURE(revenue) FROM ... GROUP BY 1", "0A000")
@@ -154,7 +136,9 @@ def _plan(sel: exp.Select, names: list[str], table: Table, calendar: Calendar, d
     if src is None:
         raise Refused("a SELECT without FROM over the model's table")
     if isinstance(src.this, exp.Subquery):
-        return _outer(sel, names, _plan(src.this.this, output_names(src.this.this), table, calendar, describe))
+        return outer(sel, names, _plan(src.this.this, output_names(src.this.this), table, calendar, describe), table, describe)
+    if (of_keys := key_aggregates(sel, names, table, lambda inner, columns: _plan(inner, columns, table, calendar, describe))) is not None:
+        return of_keys
     b = Build(table, calendar)
     group = [_key(g, b, "GROUP BY") for g in (sel.args["group"].expressions if sel.args.get("group") else [])]
     outs: list[tuple[str, PgType, str]] = []
@@ -181,11 +165,13 @@ def _plan(sel: exp.Select, names: list[str], table: Table, calendar: Calendar, d
     if not describe and (h := sel.args.get("having")) is not None:
         request |= {"having": having(h.this, b, _measure)}
     order = tuple(_order(o, sel, names, outs, b) for o in (sel.args["order"].expressions if sel.args.get("order") else []))
-    limit = whole(sel.args["limit"].expression, "LIMIT") if sel.args.get("limit") and not describe else None
-    offset = whole(sel.args["offset"].expression, "OFFSET") if sel.args.get("offset") and not describe else 0
+    limit = None if describe else limit_of(sel)
+    offset = 0 if describe else offset_of(sel)
     fields = tuple(Field(n, t) for n, t, _ in outs)
     sources = tuple(s for _, _, s in outs)
-    base = Plan(fields, sources, None, None, order, offset, limit, bool(sel.args.get("distinct")))
+    distinct = bool(sel.args.get("distinct"))
+    base = Plan(fields, sources, None, None, order, offset, limit, distinct, exact=bool(group) or aggregated or distinct,
+                bare=frozenset(n for n, _, s in outs if s in bare), counts=frozenset(n for n, _, s in outs if _counts_once(s, table)))
     if b.empty or limit == 0:
         return base
     if not b.measures and not b.formulas:
@@ -194,7 +180,13 @@ def _plan(sel: exp.Select, names: list[str], table: Table, calendar: Calendar, d
     request |= {"by": b.keys} if b.keys else {}
     request |= {"formulas": b.formulas} if b.formulas else {}
     request |= {k: list(map(str, v)) for k, v in b.spans.items()}
-    return replace(base, request=request)
+    return with_top(replace(base, request=request), table)
+
+
+def _counts_once(source: str, table: Table) -> bool:
+    """Whether a column of the answer is a distinct count, with modifiers or without."""
+    c = table.column(source) or table.column(source.split("@", 1)[0])
+    return c is not None and c.family == "count_distinct"
 
 
 def _keys_only(base: Plan, b: Build, request: dict[str, Any]) -> Plan:
@@ -203,44 +195,19 @@ def _keys_only(base: Plan, b: Build, request: dict[str, Any]) -> Plan:
     if not b.keys:
         raise Refused("a SELECT over the model's table needs a dimension or a measure")
     cols = [b.table.column(k) for k in b.keys]
-    if len(cols) == 1 and cols[0] is not None and cols[0].listed and not request and not b.spans:
-        return replace(base, values_of=b.keys[0])
+    listed = b.keys[0] if len(cols) == 1 and cols[0] is not None and cols[0].listed and not request and not b.spans else None
     dims = {k for k, c in zip(b.keys, cols) if c is not None and c.kind == "dimension"}
     reach = [c.name for c in b.table.columns if c.kind == "measure" and dims <= set(_reach(b.table, c.name))]
+    if not reach and listed is not None:
+        return replace(base, values_of=listed)
     if not reach:
         raise Refused(f"no measure is broken down by {', '.join(b.keys)}: add a measure to the SELECT")
     request |= {"measures": [reach[0]], "by": b.keys, "fill": False} | {k: list(map(str, v)) for k, v in b.spans.items()}
-    return replace(base, request=request)
+    return replace(base, request=request, values_of=listed)
 
 
 def _reach(table: Table, measure: str) -> tuple[str, ...]:
     return table.reach.get(measure, ())
-
-
-def _outer(sel: exp.Select, names: list[str], inner: Plan) -> Plan:
-    """A SELECT over a SELECT (Power BI wraps its queries): it may pick and rename the inner's columns, order and cut."""
-    for k in ("where", "group", "having"):
-        if sel.args.get(k) is not None:
-            raise Refused(f"{k.upper()} over a SELECT over the model's table is not supported: put it in the inner SELECT")
-    cols = {f.name: f for f in inner.fields}
-    outs = []
-    for name, p in zip(names, sel.expressions):
-        x = p.unalias()
-        if not isinstance(x, exp.Column) or x.name not in cols:
-            raise Refused("a SELECT over a SELECT may only pick the inner's columns: compute measures in the inner SELECT")
-        outs.append((name, cols[x.name]))
-    order = []
-    for o in sel.args["order"].expressions if sel.args.get("order") else []:
-        x = o.this
-        name = x.name if isinstance(x, exp.Column) else ""
-        if name not in cols and name not in names:
-            raise Refused("ORDER BY over a SELECT names one of its columns")
-        src = name if name in cols else outs[names.index(name)][1].name
-        order.append(Order(src, bool(o.args.get("desc")), _nulls_first(o)))
-    limit = whole(sel.args["limit"].expression, "LIMIT") if sel.args.get("limit") else None
-    offset = whole(sel.args["offset"].expression, "OFFSET") if sel.args.get("offset") else 0
-    return Plan(tuple(Field(n, f.type) for n, f in outs), tuple(f.name for _, f in outs), order=tuple(order), offset=offset, limit=limit,
-                distinct=bool(sel.args.get("distinct")), inner=inner)
 
 
 def _key(x: exp.Expr, b: Build, where: str) -> str:
@@ -250,7 +217,7 @@ def _key(x: exp.Expr, b: Build, where: str) -> str:
         if c.kind == "measure":
             raise Refused(f'{where}: "{c.name}" is a measure, not a key: a measure is computed for each row of the breakdown', "42803")
         return c.name
-    if isinstance(x, exp.Cast) and (inner := column(x.this, b)) is not None and date_key(inner):
+    if isinstance(x, exp.Cast) and x.to.this.name in ("DATE", "TIMESTAMP", "TIMESTAMPTZ", "TEXT", "VARCHAR") and (inner := column(x.this, b)) is not None and date_key(inner):
         return inner.name
     if isinstance(x, (exp.TimestampTrunc, exp.DateTrunc)):
         unit = x.args["unit"].name.lower() if x.args.get("unit") is not None else ""
@@ -369,23 +336,18 @@ def _order(o: exp.Ordered, sel: exp.Select, names: list[str], outs: list[tuple[s
         i = int(x.this) - 1
         if not 0 <= i < len(outs):
             raise Refused(f"ORDER BY position {i + 1} is not in select list", "42P10")
-        return Order(outs[i][2], desc, _nulls_first(o))
+        return Order(outs[i][2], desc, nulls_first(o))
     for (_, _, src), p in zip(outs, sel.expressions):      # an output's alias (qualify names every output), or its expression
         if (isinstance(x, exp.Column) and not x.table and x.name == p.alias) or p.unalias() == x:
-            return Order(src, desc, _nulls_first(o))
+            return Order(src, desc, nulls_first(o))
     if isinstance(x, exp.Column) and not x.table and x.name in names:
-        return Order(outs[names.index(x.name)][2], desc, _nulls_first(o))
+        return Order(outs[names.index(x.name)][2], desc, nulls_first(o))
     if (ref := _measure(x, b)) is not None:
-        return Order(b.measure(ref), desc, _nulls_first(o))
+        return Order(b.measure(ref), desc, nulls_first(o))
     key = _key(x, b, "ORDER BY")
     if key not in b.keys:
         raise Refused(f'ORDER BY "{key}": a key of the order must be in GROUP BY', "42803")
-    return Order(key, desc, _nulls_first(o))
-
-
-def _nulls_first(o: exp.Ordered) -> bool:
-    nf = o.args.get("nulls_first")
-    return bool(o.args.get("desc")) if nf is None else bool(nf)
+    return Order(key, desc, nulls_first(o))
 
 
 def _sql_type(t: PgType) -> str:

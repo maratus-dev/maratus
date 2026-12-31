@@ -60,7 +60,7 @@ def request_schema(model: Model) -> dict[str, Any]:
             # with `define`, which may name dimensions of its own: any name (the engine says which one is unknown)
             "conditions of define": {"type": "object", "additionalProperties": VALUES, "minProperties": 1, "properties": joins_defined},
             "dimension": {"enum": [*model.dimensions, *paths]},
-            "values": value_forms(), "units": _on_axis(), "period": _on_period(),      # what `filters` say of a dimension, once: a model has dozens
+            "values": value_forms(), "texts": text_forms(), "units": _on_axis(), "period": _on_period(),      # what `filters` say of a dimension, once: a model has dozens
             "definition": definition(model)},
         # without `formulas` and `define`, only the model's measures; with them, any name (the engine says which one is unknown);
         "if": {"not": {"anyOf": [{"required": ["formulas"]}, {"required": ["define"]}]}},
@@ -178,18 +178,26 @@ def lives(model: Model) -> bool:
     return any(map(reads_lives, (model, *model.entities.values()))) or not model.entity
 
 
+def text_forms() -> dict[str, Any]:
+    """`texts` of the schema's `$defs`: what `starts_with`, `ends_with` and `contains` take, said once."""
+    return {"anyOf": [{"type": "string", "minLength": 1}, {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}],
+            "description": "case as written; % and _ are letters"}
+
+
 def value_forms() -> dict[str, Any]:
-    """What `filters` say of a dimension: a value, a list, or a condition."""
+    """What `filters` say of a dimension: a value, a list, or a condition (beside `texts`, text_forms)."""
     scalar = {"type": ["string", "number", "boolean"]}
     values = {"anyOf": [scalar, {"type": "array", "items": scalar, "minItems": 1}]}
+    text = {"$ref": "#/$defs/texts"}
     return {"anyOf": [values, {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
         "in": values, "not": values, "between": {"type": "array", "items": {"type": ["number", "string", "null"]}, "minItems": 2, "maxItems": 2},
-        "gt": {"type": ["number", "string"], "description": "the value is above it (strictly)"},
-        "lt": {"type": ["number", "string"], "description": "the value is below it (strictly)"},
-        "starts_with": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}],
-                        "description": "the text starts with it (one of them), case as written"},
+        "gt": {"type": ["number", "string"], "description": "strictly above"},
+        "gte": {"type": ["number", "string"]},
+        "lt": {"type": ["number", "string"], "description": "strictly below"},
+        "lte": {"type": ["number", "string"]},
+        "starts_with": text, "ends_with": text, "contains": text, "case_sensitive": {"type": "boolean", "description": "false: texts match in any case"},
         "empty": {"type": "boolean"},
-        "every": {"type": "boolean", "description": "true: each value of a row passes (a dimension through a bridge has several), not one of them"}}}]}
+        "every": {"type": "boolean", "description": "true: each value of a row passes (a bridge gives several), not one"}}}]}
 
 
 def having_forms() -> dict[str, Any]:
@@ -199,7 +207,7 @@ def having_forms() -> dict[str, Any]:
     nums = {"anyOf": [one, {"type": "array", "items": one, "minItems": 1}]}
     return {"anyOf": [nums, {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
         "in": nums, "not": nums, "between": {"type": "array", "items": {"anyOf": [{"type": ["number", "null"]}, day]}, "minItems": 2, "maxItems": 2},
-        "gt": {"anyOf": [{"type": "number"}, day]}, "lt": {"anyOf": [{"type": "number"}, day]}, "empty": {"type": "boolean"}}}]}
+        **{k: {"anyOf": [{"type": "number"}, day]} for k in ("gt", "gte", "lt", "lte")}, "empty": {"type": "boolean"}}}]}
 
 
 def modifier_words(model: Model) -> str:
@@ -262,7 +270,7 @@ def _condition(one: dict[str, Any], bound: dict[str, Any], words: str) -> dict[s
     """The conditions on a key whose value is `one`, with `bound` an end of `between`."""
     some = {"anyOf": [one, {"type": "array", "items": one, "minItems": 1}]}
     return {"anyOf": [some, {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
-        "in": some, "not": some, "between": {"type": "array", "items": bound, "minItems": 2, "maxItems": 2}, "gt": one, "lt": one, "empty": {"type": "boolean"}}}], "description": words}
+        "in": some, "not": some, "between": {"type": "array", "items": bound, "minItems": 2, "maxItems": 2}, "gt": one, "gte": one, "lt": one, "lte": one, "empty": {"type": "boolean"}}}], "description": words}
 
 
 def _on_axis() -> dict[str, Any]:

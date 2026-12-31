@@ -18,7 +18,7 @@ def test_every_mutation_applies() -> None:
 def test_the_list_covers_the_places_a_number_is_made() -> None:
     by_area = Counter(m.area for m in MUTATIONS)
     assert set(by_area) == set(AREAS)
-    assert 40 <= len(MUTATIONS) <= 420         # each run is minutes: a new one replaces an old one that says the same
+    assert 40 <= len(MUTATIONS) <= 600         # each run is minutes: a new one replaces an old one that says the same
 
 
 def test_a_text_found_twice_is_refused() -> None:

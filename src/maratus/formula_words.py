@@ -50,7 +50,7 @@ FUNCTIONS = (
     Function("forecasts", ("anomaly",), "anomaly(x, n, k), anomaly(x, n, k, mad, above)", "a flag: that score beyond k either way, or on one side (above, below); \"having\": {\"spike\": true} keeps those rows"),
     Function("forecasts", ("expected", "expected_low", "expected_high"), "expected(x, n), expected_low(x, n, k), expected_high(x, n, k)", "the mean of the n rows before, and k deviations below and above: "
              "the band of that flag"),
-    Function("noise", ("shrunk",), "shrunk(x, n), shrunk(x, n, key)", "the rate x / n of a small group pulled towards the rate of the rows beside it (empirical Bayes)"),
+    Function("noise", ("shrunk",), "shrunk(x, n), shrunk(x, n, key), shrunk(x, n, all)", "the rate x / n of a small group pulled towards the rate of the rows beside it (empirical Bayes)"),
 )
 
 

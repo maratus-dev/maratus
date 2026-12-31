@@ -87,7 +87,7 @@ component each.
   interval is revenue's spread over the spend.
 - Rows without an entity (a guest's order) are each a unit of their own (one row, one draw). Rows of one measure's
   part hold all of its instances that share the part (`revenue` and `orders` of a guest's order go together), but two
-  parts do not meet on such a row: their covariance there is not counted (there is no key to meet on).
+  parts meet on such a row by the key of the fact's table alone (step 32); without one their covariance there is not counted.
 - No interval (empty columns, named in the note with the reason), as for the sample, where the cell's value is not a
   sum over entities of their own rows in the cell: a quantile, a minimum, a maximum, a standard deviation, a distinct
   count of other values than the entity (step 3, the bootstrap, takes them, but a minimum and a maximum: step 23). Windows over dates, states, funnels' steps
@@ -236,7 +236,7 @@ rows (sum x, sum n, sum n^2, sum x^2 / n, the count), computed a step before the
 
 Which rows are "beside it": those of the same date, as a rank's (by month and campaign: each campaign among the
 month's campaigns), all the rows when `by` has no other key (by day: every day among all of them), or the rows with the
-same values of the keys named (`shrunk(x, n, campaign)`: each month of a campaign among its months).
+same values of the keys named (`shrunk(x, n, campaign)`: each month of a campaign among its months), and every row of the answer with `all`.
 
 In a feature table of several dates (docs/design/features.md) the rows beside a row are those of its own date: the table is the answers as of
 each date, stacked, so the prior is fitted to the rows known by that date. One pool over the dates would count each row once per date it is known on, as if a page's first
@@ -321,8 +321,8 @@ components a and b whose parts keep the keys A and B,
 the per-entity totals of the two sets joined on the entity and the keys they share (A ∩ B), summed per A ∪ B: a CTE of
 moments per pair of key sets (`nz` for the answer's own keys, as before; `nz1`, `nz2` ... for the others), each joined
 to the rows by its keys. A total @total has M_bb summed over every entity of the whole; the share's covariance M_ab over
-the entities of the row (the others have x_a = 0). A row without an entity meets nothing outside its own part (no key),
-as between two parts of one set: its covariance with an instance of another part is not counted (as before).
+the entities of the row (the others have x_a = 0). A row without an entity meets nothing outside its own part unless
+its table has a key (step 32).
 
 **The bootstrap.** The units of each key set weighted per replicate (`bu`, `bz`, `bs` for the answer's keys, `bu1`,
 `bz1`, `bs1` ... for each other set), each replicate's totals joined to the rows by its keys and the replicate's number.
@@ -1662,6 +1662,20 @@ Tests (`tests/test_noise_thresholds.py`): the five customers by both methods, th
   difference of two; simulations of groups whose rates are drawn from a Beta (many groups and few). SciPy is a test dependency only (skipped without it).
 - What an inner statement counts (`tests/test_noise_groups.py`), the outliers ranked again (`tests/test_noise_reranked.py`), the
   fits per replicate (`tests/test_noise_refitted.py`): steps 19 to 21 say how.
+
+## Step 32: a row without an entity, met by its own key
+
+100 ads of guests, all of the summer: `ads@summer / ads` had 0.72 to 1.28 for 1 to 1 (the bootstrap 0.76 to 1.36), and `ads@summer + ads` 172 to 228 for 161 to 239: each ad was a unit
+in each part, so the parts' covariance on it was lost. Decided:
+
+- **The key of the fact's table names the row**: `~ads:17` beside the entities' keys as texts, in each reading per unit (builder/guests.py). Everything after a reading sums by the unit's key already:
+  the moments of one key set and of two (`@total`), the counts of units, the bootstrap's hashes. So two parts, a part and the whole, and two windows meet on it.
+- **Only where it can matter**: two instances of one table read apart, and rows that may lack an entity: not where `not_null` names the entity's column, nor where the data profile found none. A text
+  groups slower than a number: 4 million ads of 500 thousand people by shop, one in five a guest's, 2.3 s of CPU before and 2.8 after; without guests the statement is the one it was.
+- **Without a key** nothing tells the row in one part from that in the other (its values may repeat): the interval is as before, and `NOISE` says how many such rows there are and what cures it.
+- **Not under a trim or a cap** (its scores are joined by the entity's own key), nor for a quantile, an inner statement, the interval of a difference: SEMANTICS section 12 says it.
+
+Tests: `tests/test_noise_guests.py`, by hand from the units.
 
 ## Open questions
 

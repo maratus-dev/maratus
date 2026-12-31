@@ -103,8 +103,8 @@ These functions of a formula (the model's or the request's) work over the rows o
 - **`elapsed(key)`, `elapsed(x, key)`**: the share of the row's period of a calendar key of `by` gone by `as_of`: 0 before it, 1 once it is over, in between
   evenly by its days (`elapsed(month)`: 15 / 31 on 15 March) or by x's profile a year back (`elapsed(revenue, month)`: revenue of 1-15 March last year over all
   of last March); the plan to date, the pace and the run rate are written with it ([below](#plan-against-fact))
-- **`shrunk(x, n)`, `shrunk(x, n, key, ...)`**: the rate x / n **shrunk** towards the rate of the rows beside it (of the same date; `by` without another key: of
-  every row; or of the same values of the keys named): a group of 5 with 3 conversions pulled most of the way to the pooled rate, a group of 5 000 left near its
+- **`shrunk(x, n)`, `shrunk(x, n, key, ...)`, `shrunk(x, n, all)`**: the rate x / n **shrunk** towards the rate of the rows beside it (of the same date; `by` without another key: of
+  every row; or of the same values of the keys named; with `all` of every row, whatever its date): a group of 5 with 3 conversions pulled most of the way to the pooled rate, a group of 5 000 left near its
   own. Beta-binomial empirical Bayes, its prior fitted to the rows by the method of moments, in closed form ([below](statistics.md#is-it-noise)); empty where n
   is 0 and in the totals row
 
@@ -115,6 +115,8 @@ once these are computed. The subtotal rows of a level are computed among the row
 category among the other categories (Power BI's rank within the parent), and `running`
 goes along the months of the level; in a level without the key they go along, and in the totals row, they are empty,
 with a note. A rank in the totals row is 1: the one row of its level, as SQL's rank over a ROLLUP gives it.
+
+**Forecasts.** *Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
 
 A forecast is fitted on the whole periods of `period`: those where every day is counted and known. As of 10 April by
 month that is January to March; April holds ten days, so it is forecast, not fitted (Tableau leaves the last period out

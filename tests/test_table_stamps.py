@@ -1,6 +1,7 @@
 """An engine that outlives a load (docs/design/safe-join.md): the shop of tests/test_safe_join.py with clean keys, its four orders 187 in all; then a campaign is written twice."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import time
 from dataclasses import replace
@@ -38,8 +39,48 @@ def test_a_key_repeated_by_a_load_after_the_profile_multiplies_nothing():
 def test_a_table_not_written_to_keeps_its_check():
     c = shop(**CLEAN)
     e = Engine(build(RAW), con=c)
-    c.execute("INSERT INTO orders VALUES (5, DATE '2026-03-06', 1, 1, 10.0); CREATE TABLE other(i INTEGER)")
-    assert e.as_loaded() is e and _keys(e.run(ASKED).notes) == [] and e.run(ASKED).rows[-1][1:3] == (197, 5)
+    c.execute("CREATE TABLE other(i INTEGER)")
+    assert e.as_loaded() is e
+    c.execute("INSERT INTO orders VALUES (5, DATE '2026-03-06', 1, 1, 10.0)")                  # a fact, whose key no statement joins by
+    assert _keys(e.run(ASKED).notes) == [] and e.run(ASKED).rows[-1][1:3] == (197, 5) and e.as_loaded().model.repeats == {}
+
+
+def test_what_the_profile_read_is_not_said_of_a_fact_written_to_since():
+    """The four orders end on 5 March. One of 20 March for 10 is written: 197 in March, and the data does not end on 5 March; nor is a status first written then one no row has."""
+    c = shop(**CLEAN)
+    c.execute("ALTER TABLE orders ADD COLUMN status VARCHAR; UPDATE orders SET status = 'paid'")
+    raw = copy.deepcopy(RAW)
+    raw["dimensions"]["status"] = {"table": "orders"}
+    e = Engine(build(raw), con=c)
+    march = {"measures": ["revenue"], "period": ["2026-03-01", "2026-03-31"], "as_of": AS_OF}
+
+    def said(engine, **more):
+        r = engine.run({**march, **more})
+        return r.rows, {n.code: str(n) for n in r.notes}
+    rows, notes = said(e)
+    assert rows == ((187,),) and "its data ends on 2026-03-05" in notes["DATA_ENDS"] and "SNAPSHOT_SUMMED" in notes and "FILTER_MATCHED_NOTHING" in said(e, filters={"status": ["lost"]})[1]
+    c.execute("INSERT INTO orders VALUES (5, DATE '2026-03-20', 1, 1, 10.0, 'lost')")
+    rows, notes = said(e)
+    assert rows == ((197,),) and "DATA_ENDS" not in notes and "orders was written to since the data profile read it" in notes["PROFILE_NOT_CHECKED"]
+    assert "SNAPSHOT_SUMMED" in notes                     # what the rows look like is not undone by one more: the guard of a sum stays
+    rows, notes = said(e, filters={"status": ["lost"]})
+    assert rows == ((10,),) and "FILTER_MATCHED_NOTHING" not in notes and "FILTER_MATCHED_NOTHING" in said(e, filters={"status": ["never"]})[1]
+    rows, notes = said(e.renewed())
+    assert rows == ((197,),) and "its data ends on 2026-03-20" in notes["DATA_ENDS"] and "PROFILE_NOT_CHECKED" not in notes
+    # a profile kept in a file from before the facts had stamps, and a table without one: said as it was read
+    old = replace(e.profile, stamps=tuple(x for x in e.profile.stamps if x[0] != "orders"), sizes=())
+    assert "DATA_ENDS" in said(Engine(build(raw), con=c, profile=old))[1]
+
+
+def test_a_key_the_database_keeps_unique_stays_so_after_a_load():
+    c = shop(**CLEAN)
+    c.execute("CREATE TABLE owned (id INTEGER PRIMARY KEY, channel VARCHAR, agency VARCHAR, active BOOLEAN); INSERT INTO owned SELECT * FROM campaigns")
+    e = Engine(build(RAW), {"campaigns": "owned", "acq": "owned"}, con=c)
+    assert "FILTER_MATCHED_NOTHING" in [n.code for n in e.run({**ASKED, "filters": {"channel": ["radio"]}}).notes]
+    c.execute("INSERT INTO owned VALUES (4, 'radio', 'north', true); INSERT INTO orders VALUES (5, DATE '2026-03-06', 1, 4, 10.0)")
+    r = e.run({**ASKED, "filters": {"channel": ["radio"]}, "totals": False})
+    assert r.rows == (("radio", 10, 1),) and _keys(r.notes) == [] and "FILTER_MATCHED_NOTHING" not in [n.code for n in r.notes]
+    assert e.run(ASKED).sql == Engine(build(RAW), {"campaigns": "owned", "acq": "owned"}, con=c).run(ASKED).sql                 # no key is read more carefully than it need be
 
 
 def test_a_profile_written_to_a_file_knows_of_a_load_since(tmp_path):

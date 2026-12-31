@@ -45,7 +45,7 @@ def fill_gaps(model: Model, b: _Builder, q: Query, ctes: list[exp.CTE], filled: 
         return i.per[1] if i.per else model.measures[i.measure].agg
     # ClickHouse plans a CTE again at each reference: the rows fill adds are stacked with g0's and grouped, g0 read twice, not three times
     on_stack = b.d.stack_parts
-    late = b.late_row_t("s" if on_stack else "a")     # a row added after as_of: empty, not 0
+    late = b.late_row_t(at := "s" if on_stack else "a")     # a row added after as_of: empty, not 0
 
     def of(c: exp.Column) -> exp.Expr:
         return t.agg("max", c) if on_stack else c
@@ -58,8 +58,9 @@ def fill_gaps(model: Model, b: _Builder, q: Query, ctes: list[exp.CTE], filled: 
         v = of(t.col(c, "s" if on_stack else "g0"))
         if i is None or agg(i) not in ADDITIVE_EMPTY:
             return v
-        # a fact dated ahead (a plan) is known after as_of: 0 there too
-        nil = t.case([(late.test, t.lit(None))], t.lit(0)) if late and not b.ahead(i) else t.lit(0)
+        # a fact dated ahead (a plan) is known after as_of: 0 there too, but in the rows of a forecast past `period`
+        gone = b.late_for_t(i, at)
+        nil = t.case([(gone.test, t.lit(None))], t.lit(0)) if gone else t.lit(0)
         if agg(i) == "sum":
             return t.case([(missing(), nil)], v)
         if not late:
@@ -111,8 +112,7 @@ def part_value(model: Model, b: _Builder, insts: dict[Inst, str], nested: set[In
     if stacked:
         c, has = t.agg("max", c), t.agg("max", has)
     agg = i.per[1] if i.per else model.measures[i.measure].agg
-    late = (b.late_row_t(row, b.kept(i)) if row and not i.windowed and (i in nested or not b.state(i)) and not b.ahead(i)
-            else None)      # a fact dated ahead (a plan) is known after as_of
+    late = b.late_for_t(i, row, b.kept(i)) if row and not i.windowed and (i in nested or not b.state(i)) else None
     known = late and (late.rows or (i in nested and b.state(i)))     # a state is empty after as_of whatever `period` says
     zero = t.case([(late.test, t.lit(None))], t.lit(0)) if late and known else t.lit(0)
     if other is not None:
@@ -211,8 +211,9 @@ def shaped(model: Model, b: _Builder, q: Query, rows: exp.Select, info: dict[str
            order: list[exp.Ordered], beside: Sequence[str] = ()) -> exp.Select:
     """The rows kept (past `period`, `having`), their order and number; `beside`: columns of `rows` the answer does not show."""
     if zones and q.period and b.filled() != q.period:      # of the rows added past `period`, only those a forecast fills are kept
-        k = t.column(by_keys[date_along(b.by, b.m.calendar)])
-        rows.set("where", exp.Where(this=t.or_(t.is_null(k), t.compare(k, "<=", b.d.date_t(q.period[1])), *(t.paren(z) for z in dict.fromkeys(zones)))))
+        j = date_along(b.by, b.m.calendar)
+        k = t.column(by_keys[j]) if j < len(by_keys) else t.fresh(named_columns(b)[f"{NAMED}{j - len(by_keys)}"])
+        rows.set("where", exp.Where(this=t.or_(t.is_null(k), t.compare(t.fresh(k), "<=", b.d.date_t(q.period[1])), *(t.paren(z) for z in dict.fromkeys(zones)))))
     if q.having and over_rows:  # windows see every row: `having` keeps rows of the answer once they are computed
         flagged = [*(interval_columns(q) if info is None else ()), *(col for _, col, _ in (chosen_columns(model, q) if info is None else [])),
                    *([FORECAST] if ahead and info is None else []), *([OTHER] if merge else []),

@@ -12,11 +12,12 @@ from ..chart import counted
 from ..compiler import Compiled, Query
 from ..data_notes import data_notes, hour_notes, uncounted_notes
 from ..hierarchy_checks import hierarchy_notes
+from ..idle_shifts import idle_notes
 from ..model import Hop
 from ..noise_range import clipped
-from ..notes import Note
+from ..notes import Note, NoteCode, Unsaid
 from ..orphans import uncounted
-from ..profile_notes import profile_notes
+from ..profile_notes import guests_there, profile_notes
 from ..repeated import key_notes, keyed, proven, read_keyed
 from ..request import _intervals
 from ..request_keys import answer_key
@@ -26,8 +27,14 @@ from ..version_rows import version_row_notes
 from ..young_notes import there
 from .core import EngineCore
 
-# of the rows an answer lost, first; what is said of nearly every answer over a large file, after what is known of the numbers
-ORDER = {rows_differ.CODE: 0, "PROFILE_NOT_CHECKED": 2}
+# The order a reader needs them in (an answer of one cohort question had seven notes, the one that mattered in the middle): what makes a number wrong or loses rows, then what is not
+# final or not what it looks like, the rest as it was written, then how a number is read where nothing is wrong with it, and last what is said of nearly every answer over a large file.
+_WRONG: tuple[NoteCode, ...] = (rows_differ.CODE, "KEY_REPEATED", "SUM_REPEATED", "SNAPSHOT_SUMMED", "STORED_TOTALS", "TOTALS_LIKELY", "UNITS_MIXED", "COUNTER_FELL", "ROWS_UNORDERED",
+                                "SAMPLE_RATIO_MISMATCH", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "ENTITY_NOT_DECLARED", "SHARE_ABOVE_ONE", "SHARE_ALWAYS_ONE", "COMPARE_SAME", "START_COUNTED")
+_NOT_FINAL: tuple[NoteCode, ...] = ("DATA_ENDS", "PARTLY_LIVED", "DATA_GAP", "COUNTER_GAP", "LIFE_MIXED", "PERIOD_CUTS_TOO", "YOUNG_COHORTS")
+_HOW_READ: tuple[NoteCode, ...] = ("AFTER_AS_OF", "NOT_RANKED", "TOTALS_WIDER", "CALC_NOT_IN_TOTALS", "HAVING_NOT_IN_TOTALS", "TOTALS_SHOWN", "TOTAL_ROUNDED", "STATE_DAY", "STATE_DAYS", "STATE_AXIS",
+                                   "ARRIVALS", "WHOLE_TABLE", "TRIM_POOLED", "MIN_GROUP_MERGED", "OTHERS", "DEFINED", "PER_VALUE")
+ORDER: dict[str, int] = {**dict.fromkeys(_WRONG, 0), **dict.fromkeys(_NOT_FINAL, 1), **dict.fromkeys(_HOW_READ, 3), "PROFILE_NOT_CHECKED": 4}
 
 
 class Noted(EngineCore):
@@ -43,25 +50,29 @@ class Noted(EngineCore):
 
     def _reads_rows(self, c: Compiled, query: Any) -> bool:
         """Whether a note of the answer is decided from its rows."""
-        return c.checks != NO_CHECKS or self._level(c, query) is not None or any(col.endswith(("__alpha", "__method")) for col in c.columns) or self._chart(query) is not None
+        return c.checks != NO_CHECKS or bool(c.shifted) or self._level(c, query) is not None or any(col.endswith(("__alpha", "__method")) for col in c.columns) or self._chart(query) is not None
 
     def _noted(self, c: Compiled, query: Any, columns: tuple[str, ...], rows: tuple[tuple[Any, ...], ...],
                absent: Sequence[Note]) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """(columns, notes) of an answer run: the compiled notes, the noise's, the data profile's, the probe's."""
         level = self._level(c, query)
-        noted: tuple[str, ...] = (*c.notes, *within_noise(self._picked(c), level, columns, rows)) if level is not None else c.notes
+        decided = {str(n) for n in absent}            # by the counts of the statement: those they found nothing of are left out
+        absent = [n for n in absent if not isinstance(n, Unsaid)]
+        noted: tuple[str, ...] = tuple(n for n in c.notes if n not in decided)
+        if level is not None:
+            noted = (*noted, *within_noise(self._picked(c), level, columns, rows))
         if level is not None and not (isinstance(query, Query) and query.bootstrap is not None or isinstance(query, dict) and isinstance(query.get("intervals"), dict)
                                       and "bootstrap" in query["intervals"]):
             noted = (*noted, *clipped(columns, rows))     # the delta method's low bounds kept at the measure's range
         noted, more = self._static(c, query, noted)
-        noted = (*there(self.profile, met(noted, columns, rows, c.flags)), *more, *absent, *row_notes(c.checks, columns, rows, c.flags))
+        noted = (*there(self.profile, met(noted, columns, rows, c.flags)), *more, *absent, *row_notes(c.checks, columns, rows, c.flags), *idle_notes(self._picked(c), self.profile, c, columns, rows))
         if (width := self._chart(query)) is not None:
             noted = counted(noted, width, columns, rows)
         if any(col.endswith(("__alpha", "__method")) for col in columns) and any(getattr(n, "code", None) == "FORECAST" for n in c.notes):   # the factors or method chosen (`auto`)
             keys = [k for k in c.keys if k not in self.model.parameters]
             j = along([answer_key(self._picked(c), k) for k in keys], self._picked(c).calendar)
             noted = (*noted, *factors_note(columns, c.keys, rows, keys[j] if j is not None else None))
-        return columns, tuple(sorted(noted, key=lambda n: ORDER.get(getattr(n, "code", ""), 1)))
+        return columns, tuple(sorted(noted, key=lambda n: ORDER.get(getattr(n, "code", ""), 2)))
 
     def _static(self, c: Compiled, query: Any, noted: tuple[str, ...]) -> tuple[tuple[str, ...], list[Note]]:
         """(the compiled notes, the notes of the data profile) of a compiled statement, from nothing run: the keys of the
@@ -73,7 +84,7 @@ class Noted(EngineCore):
         more += undeclared_notes(self._picked(c), p.types if p is not None else (), c.own_dated)
         if p is None:
             return noted, more
-        noted = there(p, hour_notes(self._picked(c), p, noted))
+        noted = there(p, guests_there(p, c, hour_notes(self._picked(c), p, noted)))
         more += profile_notes(self.model, p, c)     # the facts it reads: data that ends before the period does, rows without a date or an entity
         given = bool(query.get("as_of")) if isinstance(query, dict) else getattr(query, "as_of", None) is not None
         more += data_notes(self._picked(c), p, c, given)
@@ -97,7 +108,7 @@ class Noted(EngineCore):
         sure -= skipped["joins"].keys()          # unique by its query as it is kept, not as a join compares it
         repeats = {t: n for t, n in (p.repeats() or {}).items() if t not in skipped["joins"]} if p is not None and p.keys is not None else None
         differing = p.differing if p is not None else ()
-        return (*rows_differ.notes(self.model, joins, differing),
+        return (*rows_differ.notes(self.model, joins, differing, p.differing_rows if p is not None else ()),
                 *key_notes(self.model, [t for t in joins if t not in sure], repeats, why, {**skipped["joins"], **skipped["keys"]}, compared, lambda t: rows_differ.differ_said(t, differing)),
                 *hierarchy_notes(self.model, joins, p.hierarchies if p is not None else None, why, skipped["hierarchies"]),
                 *version_row_notes(self.model, joins, dict(p.version_rows) if p is not None else None, why, skipped["versions"]))

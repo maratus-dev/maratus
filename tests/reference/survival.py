@@ -72,8 +72,9 @@ def tail_errors(share: dict, sigma: dict, shared: dict, before: dict) -> tuple[d
 
 class Survival:
     def chain_axes(self) -> tuple[int, int] | None:
-        """(step, cohort): the positions in `by` of its first step of life and its finest cohort key; None without either."""
-        step = next((j for j, d in enumerate(self.by) if d in self.steps), None)
+        """(step, cohort): the positions in `by` of its finest step of life and its finest cohort key; None without either."""
+        steps = self.untold([j for j, d in enumerate(self.by) if d in self.steps])
+        step = next(iter(steps), None)
         cohorts = [j for j, d in enumerate(self.by) if d.startswith("cohort_") and d[7:] in GRAINS]
         cohort = next((j for j in cohorts if not any(i != j and self.told(i, j) and (i < j or not self.told(j, i)) for i in cohorts)), None)
         return None if step is None or cohort is None else (step, cohort)
@@ -96,7 +97,11 @@ class Survival:
                 return [None] * len(keys)
             raise Refused(f"{kind} without a step of life and a cohort key in by")
         step, cohort = axes
-        apart = [p for p in range(len(self.by)) if p not in (step, cohort) and not self.told(cohort, p)]       # now: a total row, with fewer keys, asks later
+        if len(self.untold([j for j, d in enumerate(self.by) if d in self.steps])) > 1:
+            if self.level:
+                return [None] * len(keys)
+            raise Refused(f"{kind}: two steps of life that cut each other")
+        apart = [p for p in range(len(self.by)) if p not in (step, cohort) and not self.told(cohort, p) and not self.told(step, p)]       # now: a total row, with fewer keys, asks later
         others = lambda k: tuple(k[p] for p in apart)
         known = [k not in self.estimates and whole[j] is True and values[j] is not None for j, k in enumerate(keys)]
         lines: dict[tuple, list[int]] = {}

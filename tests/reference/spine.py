@@ -5,8 +5,8 @@ import datetime as dt
 import itertools
 import zoneinfo
 
-from .calendars import clock_value, last_day, moved_end, part_value, times_of, trunc
-from .nodes import last_of
+from .calendars import clock_value, last_day, moved, moved_end, part_value, times_of, trunc
+from .nodes import last_of, step_of
 from .request_words import passes
 from .vocabulary import CLOCKS, GRAINS, PARTS, PER_GRAIN, Inst, day_reached
 
@@ -45,7 +45,9 @@ class Spine:
             units = {self.by[p].removeprefix("cohort_") for p in ps if self.by[p] not in PARTS and p not in self.clocks()}
             if any(len({trunc(unit, span[0] + dt.timedelta(days=n)) for n in range((span[1] - span[0]).days + 1)}) > 10_000 for unit in units):
                 continue                    # a key of more periods, however few of them a filter or as_of leaves: no key of that date is filled
-            if not cohort and any(self.by[p] in PARTS or p in self.clocks() for p in ps):     # a part of the date: the days known by as_of
+            if not cohort and self.fill_to is not None:                # a forecast: every day its periods reach
+                span = self.filled()
+            elif not cohort and any(self.by[p] in PARTS or p in self.clocks() for p in ps):     # a part of the date: the days known by as_of
                 span = (span[0], min(span[1], self.as_of))
             days = [span[0] + dt.timedelta(days=n) for n in range((span[1] - span[0]).days + 1)]
             if not cohort:                  # the days (hours) the filters on parts and periods of the date keep
@@ -77,9 +79,34 @@ class Spine:
                 for (ps, _), values in zip(axes, chosen):
                     for p, v in zip(ps, values):
                         key[p] = v
-                if self.cell_lived(tuple(key), beyond):
+                if self.one_life(key) and self.cell_lived(tuple(key), beyond):
                     out.add(tuple(key))
         return out | added
+
+    def one_life(self, key: list) -> bool:
+        """Whether each two of the row's steps of life are the steps of one day: counted in days, a day of life both hold; by the calendar, a day of a life
+        that starts in the row's cohort, where its period lies in one month (quarter) of the finer step, else on some day of a year."""
+        steps = [(self.steps[d], key[p]) for p, d in enumerate(self.by) if d in self.steps]
+        for (a, x), (b, y) in itertools.combinations(steps, 2):
+            if isinstance(a, str) and isinstance(b, str):
+                (short, m), (long, q) = sorted([(a, x), (b, y)], key=lambda s: ("month", "quarter", "year").index(s[0]))
+                start = next((key[p] for p, d in enumerate(self.by) if d.startswith("cohort_") and d[7:] in GRAINS
+                              and self.lies_in(d[7:], short)), None)
+                born = [start] if start is not None else [dt.date(2026, n, 1) for n in range(1, 13)]
+                if not any(step_of(long, moved(trunc(short, day), m, short), day) == q for day in born):
+                    return False
+            elif not isinstance(a, str) and not isinstance(b, str):
+                held = [set(range(k * s, k * s + s)) if isinstance(s, int) else next(set(range(f, (max(f, 40_000) if e is None else e) + 1)) for f, e in s if f == k) for s, k in ((a, x), (b, y))]
+                if not held[0] & held[1]:
+                    return False
+        return True
+
+    def lies_in(self, grain: str, unit: str) -> bool:
+        """Whether every period of `grain` lies in one period of `unit`."""
+        if (grain, unit, "inside") not in self.says:
+            days = (dt.date(2024, 1, 1) + dt.timedelta(days=n) for n in range(1500))
+            self.says[grain, unit, "inside"] = all(trunc(unit, trunc(grain, day)) == trunc(unit, last_day(grain, trunc(grain, day))) for day in days)
+        return self.says[grain, unit, "inside"]
 
     def declared_values(self, named: object) -> dict[int, list]:
         """Per position of `by` a dimension that a list in `fill` names: its declared values that some row passing the filters
@@ -137,9 +164,9 @@ class Spine:
             values = {o: set(range(min(f), max(f) + 1)) if (f := [v for v in vs if v is not None]) else set() for o, vs in groups.items()}
             listed = lambda spec: spec["in"] if isinstance(spec["in"], list) else [spec["in"]]
             lows = [x for spec in specs for x in (min(listed(spec)) if "in" in spec else None, (spec.get("between") or [None])[0],
-                                                  spec["gt"] + 1 if "gt" in spec else None) if x is not None]
+                                                  spec["gt"] + 1 if "gt" in spec else None, spec.get("gte")) if x is not None]
             highs = [x for spec in specs for x in (max(listed(spec)) if "in" in spec else None, (spec.get("between") or [None, None])[1],
-                                                   spec["lt"] - 1 if "lt" in spec else None) if x is not None]
+                                                   spec["lt"] - 1 if "lt" in spec else None, spec.get("lte")) if x is not None]
             if lows and highs and max(lows) <= min(highs) and min(highs) - max(lows) < 10_000:
                 for o in (set(groups) if len(self.by) > 1 else {()}):
                     values.setdefault(o, set()).update(range(max(lows), min(highs) + 1))

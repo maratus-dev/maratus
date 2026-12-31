@@ -11,7 +11,8 @@ define.py: each definition becomes a measure of the reference's model, as a pers
 
 The condition W is written here from the request's JSON as SQL with {dimension} placeholders, the way the reference
 reads a model's conditions: `in` a listed value, `not` none of them (an empty value passes), `between` closed and open
-on a side, `gt`, `lt` strict, `starts_with` the first letters of the text, `empty` a missing value or a present one;
+on a side, `gt`, `lt` strict, `gte`, `lte` not, `starts_with`, `ends_with`, `contains` letters of the text (in small letters both with
+`case_sensitive: false`, `in` and `not` too), `empty` a missing value or a present one;
 `every` as `every(part)`.
 """
 from __future__ import annotations
@@ -38,10 +39,12 @@ def leaf(d: str, spec: Any) -> str:
     spec = spec if isinstance(spec, dict) else {"in": spec}
     listed = lambda key: spec[key] if isinstance(spec[key], list) else [spec[key]]
     v, parts = "{" + d + "}", []
+    cased = spec.get("case_sensitive", True)
+    text = lambda x: x if cased else f"lower({x})"
     if "in" in spec:
-        parts.append(f"{v} IN ({', '.join(map(lit, listed('in')))})")
+        parts.append(f"{text(v)} IN ({', '.join(text(lit(x)) for x in listed('in'))})")
     if "not" in spec:
-        parts.append(f"({v} IS NULL OR {v} NOT IN ({', '.join(map(lit, listed('not')))}))")
+        parts.append(f"({v} IS NULL OR {text(v)} NOT IN ({', '.join(text(lit(x)) for x in listed('not'))}))")
     if "between" in spec:
         lo, hi = spec["between"]
         parts += [f"{v} IS NOT NULL"] + ([f"{v} >= {lit(lo)}"] if lo is not None else []) + ([f"{v} <= {lit(hi)}"] if hi is not None else [])
@@ -49,8 +52,13 @@ def leaf(d: str, spec: Any) -> str:
         parts.append(f"{v} > {lit(spec['gt'])}")
     if "lt" in spec:
         parts.append(f"{v} < {lit(spec['lt'])}")
-    if "starts_with" in spec:
-        parts.append("(" + " OR ".join(f"starts_with(CAST({v} AS VARCHAR), {lit(t)})" for t in listed("starts_with")) + ")")
+    if "gte" in spec:
+        parts.append(f"{v} >= {lit(spec['gte'])}")
+    if "lte" in spec:
+        parts.append(f"{v} <= {lit(spec['lte'])}")
+    for word, test in (("starts_with", "starts_with({}, {})"), ("ends_with", "ends_with({}, {})"), ("contains", "strpos({}, {}) > 0")):
+        if word in spec:
+            parts.append("(" + " OR ".join(test.format(text(f"CAST({v} AS VARCHAR)"), text(lit(t))) for t in listed(word)) + ")")
     if "empty" in spec:
         parts.append(f"{v} IS NULL" if spec["empty"] else f"{v} IS NOT NULL")
     return " AND ".join(f"({p})" for p in parts) or "TRUE"

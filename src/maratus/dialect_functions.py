@@ -289,8 +289,8 @@ class _Writer:
         text = _parse(self.table.name, said, words, strict) if words else None
         if text is not None:
             return self.text(text, x=x)
-        if strict:
-            return n                    # as sqlglot has it
+        if strict and (self.table.name != "mssql" or said in STYLES):          # as sqlglot has it; SQL Server reads a text by the number of a style alone
+            return n
         raise Conflict(f"{n.sql(dialect='duckdb', normalize_functions=False)} in the model's SQL is not translated from DuckDB's to {self.table.name}: a text is read as a date there "
                        f"by a written format of {', '.join([*DIGITS, *NAMED])}" + (" (a month's name alone)" if self.table.name == "mssql" else ""))
 

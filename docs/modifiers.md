@@ -89,7 +89,9 @@ reference, always with its brackets.
   empty where it divides by 0 (Looker's `difference` and `relative_change`, Rill's Δ and Δ%), in any order among the other modifiers:
   `revenue@relative_change(-1, month)` is month over month of revenue, `revenue@paid@relative_change(-1, month)` of paid revenue; `unit` is a unit of `@shift`,
   or `period` for n lengths of the request's `period` (`revenue@relative_change(-1, period)` is the change from the period before). On a derived measure each
-  side is resolved as the measure is; both sides count the days up to `as_of`, as every measure does, so the column is the formula written out in every row
+  side is resolved as the measure is; both sides count the days up to `as_of`, as every measure does, so the column is the formula written out in every row.
+  Give the days to compare: `period`, or the calendar key (`month`) in `by`. Without either, both sides are every row up to `as_of`, and the difference is 0 when the data ended
+  more than a month before it; by a month column of your own table of dates each month is beside itself. The note `COMPARE_SAME` says both
 
 A life window counts only the cohorts old enough for it, so a row whose cohorts are all younger (by cohort month, or
 by month, which over a life window is the month of the cohort) has no value yet: `buyers@D90` next to `new_customers`

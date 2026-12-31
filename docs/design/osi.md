@@ -21,8 +21,9 @@ The version written is Ossie 0.3.0.dev0 (`version: "0.3.0.dev0"`, the JSON Schem
 |---|---|---|
 | a table (fact, entity, dimension table, bridge) | a dataset, `source` its table, `primary_key` its key | a role (`table: source`) is a dataset of its own over the same source; a source that differs from the dataset's name becomes the model's `source:` key (`tables:` or `facts:`), so an imported model runs from the command line without `Imported.tables` (docs/design/sources.md) |
 | a join (`joins:` of a table or a fact, a fact's entity) | a relationship `{from}_to_{to}`, ManyToOne; OneToMany when the target is a bridge | |
-| a dimension over one table | a field with `dimension: {is_time: false}` | its `description`, synonyms and questions as `ai_context` |
-| a fact's dates | fields with `dimension: {is_time: true}`, the fact's main date first | |
+| a dimension over one table | a field with `dimension: {is_time: false}` | its `description`, synonyms and questions as `ai_context`; its `caveat` as `ai_context.instructions`, `Caveat: ...` (a fact's on its dataset) |
+| a dimension of `type: date` | a field with `datatype: Date` and `dimension: {is_time: true}`, after the fact's main date | `is_time: false` where the dataset has metrics and the fact no date that is a column: it would be the first time field and date the rows |
+| a fact's dates | fields with `dimension: {is_time: true}`, the fact's main date first | where the main date is SQL and no column, the other dates are not marked, for the same reason |
 | a base measure (sum, avg, min, max, count, count_distinct, median, quantile, stddev) with `where` | a dataset-scoped metric: `SUM(x) FILTER (WHERE ...)`, `COUNT(*)`, `COUNT(DISTINCT x)`, `PERCENTILE_CONT(q) WITHIN GROUP (ORDER BY x)`, `MEDIAN(x)`, `STDDEV(x)` | `stddev` is the sample's, `quantile` interpolates |
 | a derived measure | a model-scoped metric over `AGG(dataset.metric)` | a derived measure it reads is put in parentheses; a `guard` becomes `CASE WHEN guard THEN ... END` |
 | a column a measure or a join reads | a helper field named after the column, marked in the extension (`column: true`) | not a dimension on import |
@@ -84,6 +85,10 @@ A document without our extension is read as far as the core allows, and what can
   metric became. `APPROX_PERCENTILE` and `APPROX_COUNT_DISTINCT` are read as the exact ones, with a note. Refused, never
   approximated: `STDDEV_POP`, `VARIANCE`, `VAR_POP`, `PERCENTILE_DISC`, `SUM(DISTINCT ...)`, a window function, a field
   outside an aggregate, an aggregate over two datasets at once, a measure of the dataset's source;
+- a field of `datatype: Date` is a dimension of `type: date`; `is_time: true` alone says the field's role, not its type (the
+  specification), so a quarter written `Q1` stays a text;
+- instructions that begin with `Caveat: ` are the author's `caveat`; other instructions (`ai_context`, another tool's
+  words to an assistant) have no key in a model: a note names the objects that have them;
 - a field with a window function or an aggregate is refused (a field is a value of a row here).
 
 The model is then checked as any model.

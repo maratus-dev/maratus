@@ -599,14 +599,14 @@ BRIDGED = {"category", "department", "segment"}       # several values per row: 
 
 
 def allowed(draw, d):
-    """A filter: a list of values, or a mapping of `in`, `not`, `between`, `gt`, `lt`, `starts_with`, `empty`; through a
+    """A filter: a list of values, or a mapping of `in`, `not`, `between`, `gt`, `lt`, `gte`, `lte`, a part of a text (maybe whatever the case), `empty`; through a
     bridge, maybe with `every`."""
     values = lambda: draw(st.lists(st.sampled_from(VALUES[d]), min_size=1, max_size=2, unique=True))
-    kind = draw(st.sampled_from(["list", "list", "not", "between", "empty", "not+empty", "gt", "lt", "starts",
+    kind = draw(st.sampled_from(["list", "list", "not", "between", "empty", "not+empty", "gt", "lt", "gte", "starts", "ends", "contains",
                                  *(["every not", "every in"] if d in BRIDGED else [])]))
-    if d in PERIODS and kind in ("starts", "gt", "lt", "between"):     # no text of a period; a bound is one period, not "last month"
+    if d in PERIODS and kind in ("starts", "ends", "contains", "gt", "lt", "gte", "between"):     # no text of a period; a bound is one period, not "last month"
         v = draw(st.sampled_from([x for x in VALUES[d] if not x.startswith("last")]))
-        return {"not": [v]} if kind == "starts" else {"between": [v, None]} if kind == "between" else {kind: v}
+        return {"not": [v]} if kind in ("starts", "ends", "contains") else {"between": [v, None]} if kind == "between" else {kind: v}
     if kind.startswith("every"):
         return {kind[6:]: values(), "every": True}
     if kind == "list":
@@ -617,15 +617,17 @@ def allowed(draw, d):
         return {"not": values(), "empty": False}
     if kind == "empty":
         return {"empty": draw(st.booleans())}
-    if kind == "starts":                    # a text's first letters (or the whole of it)
+    if kind in ("starts", "ends", "contains"):          # a text's first, last or inner letters (or the whole of it), as written or whatever the case
         texts = [v for v in VALUES[d] if isinstance(v, str)]
         if not texts:
             return {"in": values()}
         t = draw(st.sampled_from(texts))
-        return {"starts_with": t[:draw(st.integers(1, len(t)))]}
+        n = draw(st.integers(1, len(t)))
+        word, part = {"starts": ("starts_with", t[:n]), "ends": ("ends_with", t[-n:]), "contains": ("contains", t[len(t) // 3:][:n])}[kind]
+        return {word: part.swapcase(), "case_sensitive": False} if draw(st.booleans()) else {word: part}
     if d not in RANGES:
         return {"in": values()}
-    if kind in ("gt", "lt"):                # strictly above or below a value the data has or not
+    if kind in ("gt", "lt", "gte"):         # strictly above or below a value the data has or not
         return {kind: draw(st.sampled_from([v for v in RANGES[d] if v is not None]))}
     lo, hi = draw(st.sampled_from(RANGES[d])), draw(st.sampled_from(RANGES[d]))
     if lo is not None and hi is not None and lo > hi:
@@ -1588,6 +1590,11 @@ def order(rows, width, flags=0):
 @case({"measures": ["subscribers"], "by": ["month"], "filters": {"lifecycle_month": "returning"}, "as_of": "2026-04-30"})     # a fact of intervals: a lifecycle filter is refused too
 @case({"measures": ["carts", "later_steps"], "by": ["place_before", "step_before"], "as_of": "2026-03-20"})       # the number of the row before
 @case({"measures": ["carts", "revenue"], "by": ["closed_with", "last_done"], "as_of": "2026-03-10", "totals": True})       # the last row of a group as it is, empty too
+# the rows of an answer whose only measure is of whole periods and keeps fewer keys are those of whole periods too (the reference took those of a shift:
+# 12 pairs for 14), so by a step of life there are none to take: refused by both, and counted beside a measure broken down by it; 31 Dec 2026
+@case({"measures": ["orders@parallel(-1, month)@by(country)"], "by": ["country", "channel"], "as_of": "2026-03-10"})
+@case({"measures": ["orders@parallel(1, week)@by(country)"], "by": ["life_month"], "as_of": "2026-03-10"})
+@case({"measures": ["orders@parallel(1, week)@by(country)", "orders"], "by": ["life_month", "country"], "as_of": "2026-03-10"})
 def test_engine_agrees_with_reference(dirty, dirty_backend, data, req):
     became = compare(dirty, dirty_backend, data, req)
     if {"hour", "minute"} & {*req.get("by", [])}:
@@ -2294,6 +2301,14 @@ def shown_requests(draw):
 # days of a state counted before the shift, by none of the keys: the value of the rows is that of their total (the reference refused it as merged)
 @case({"measures": ["mrr_day@parallel(-1, month)@by(month, channel)", "orders"], "by": ["spent_bins", "wallet_then"], "as_of": "2026-05-12", "totals": "shown",
        "fill": False, "limit": 5, "sort": ["orders", "desc"]})
+# a sampled measure that lifts `period` is empty in the total of the rows shown and in the row of the others: no entity stands there, so is_few_sampled is true
+# (the reference counted the entities of the rows above and said false; 31 Dec 2026)
+@case({"measures": ["tz_viewers@ignore(period, country)"], "by": ["wallet_then", "stage_month"], "as_of": "2026-04-12", "period": "last fiscal_quarter", "sample": 0.5,
+       "totals": "shown", "limit": 4, "sort": ["tz_viewers@ignore(period, country)", "desc"]})
+@case({"measures": ["orders", "orders@ignore(country)"], "by": ["country"], "as_of": "2026-04-12", "filters": {"country": ["DE", "FR", "PL"]}, "sample": 0.5,
+       "totals": "shown", "limit": 2, "sort": ["orders", "desc"]})
+@case({"measures": ["orders@ignore(period)"], "by": ["country"], "as_of": "2026-04-12", "period": ["2026-02-01", "2026-03-31"], "sample": 0.5, "others": True, "totals": True,
+       "limit": 2, "sort": ["orders@ignore(period)", "desc"]})
 @sharded(shown_requests)
 def test_totals_of_the_rows_shown_agree_with_reference(dirty, dirty_backend, data, req):
     compare(dirty, dirty_backend, data, req)

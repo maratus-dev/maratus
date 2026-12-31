@@ -125,12 +125,27 @@ _BACK = {"SMALLINT": "int2", "INT": "int4", "BIGINT": "int8", "BOOLEAN": "bool",
          "VARCHAR": "text", "CHAR": "text", "DATE": "date", "TIMESTAMP": "timestamp", "TIMESTAMPTZ": "timestamptz", "DECIMAL": "numeric"}
 
 
-@dataclass(frozen=True, slots=True)
+SPELLED = {"semantic.as_of": "as_of", "transaction isolation level": "transaction_isolation", "time zone": "timezone"}      # other names of a setting
+
+
+@dataclass(slots=True)
 class Session:
-    """What a connection says about itself: its user and database, and its settings."""
+    """What a connection says about itself: its user and database, and its settings. `day`: the day its requests are answered as of when it set none."""
     user: str
     database: str
     settings: dict[str, str]
+    day: str = ""
+
+    def shown(self) -> dict[str, str]:
+        """The settings by name, `as_of` always among them: the day in force."""
+        return {"as_of": self.day, **self.settings}
+
+
+Give = Callable[[str, str | None, bool], tuple[Notice, ...]]          # set_config(): a setting's name, its value, for this transaction alone
+
+
+def _setting_rows(s: Session) -> list[dict[str, Any]]:
+    return [{"name": k, "setting": v, "context": "user", "vartype": "string", "source": "default"} for k, v in s.shown().items()]
 
 
 class CatalogError(Exception):
@@ -147,9 +162,11 @@ def is_catalog(table: exp.Table) -> bool:
 class Catalog:
     """The catalog of one connection (an SQLite database in memory), for the model's tables."""
 
-    def __init__(self, tables: list[Table], session: Session, limits: Limits | None = None):
-        self.tables, self.session, self.limits = tables, session, limits or Limits()
+    def __init__(self, tables: list[Table], session: Session, limits: Limits | None = None, give: Give | None = None):
+        self.tables, self.session, self.limits, self.give = tables, session, limits or Limits(), give
         self.failure = ""                  # why the last regular expression was refused
+        self.refused: Exception | None = None         # why set_config() refused its setting
+        self.notices: tuple[Notice, ...] = ()         # what the last query's set_config() has to say
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         for schema in SCHEMA:
             self.db.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
@@ -176,13 +193,15 @@ class Catalog:
         def stop() -> bool:
             late[0] = late[0] or time.monotonic() > deadline
             return late[0]
-        self.failure = ""
+        self.failure, self.refused, self.notices = "", None, ()
+        if any(t.name.lower() == "pg_settings" for t in tree.find_all(exp.Table)):
+            self._settings()
         self.db.set_progress_handler(stop, 10_000)
         try:
             cur = self.db.execute(sql)
             rows = self._fetch(cur)
         except sqlite3.Error as e:
-            raise self._error(e, sql, late[0]) from e
+            raise (self.refused or self._error(e, sql, late[0])) from e
         finally:
             self.db.set_progress_handler(None, 0)
         names = [d[0] for d in cur.description or ()]
@@ -191,6 +210,24 @@ class Catalog:
         types = _types(tree, len(names))
         fields = [Field(n, types[i] or from_value([r[i] for r in rows])) for i, n in enumerate(names)]
         return fields, [tuple(_value(f.type, v) for f, v in zip(fields, r)) for r in rows]
+
+    def _settings(self) -> None:
+        """pg_settings as the settings stand now: they change while the connection lives."""
+        self.db.execute("PRAGMA query_only = OFF")
+        self.db.execute("DELETE FROM pg_catalog.pg_settings")
+        for r in _setting_rows(self.session):
+            self.db.execute(f"INSERT INTO pg_catalog.pg_settings ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
+        self.db.execute("PRAGMA query_only = ON")
+
+    def _set_config(self, name: Any, value: Any, local: Any = False) -> str | None:
+        """set_config(): SET as a function; its answer is the value now in force."""
+        try:
+            if self.give is not None:
+                self.notices += self.give(str(name), None if value is None else str(value), bool(local))
+        except Exception as e:
+            self.refused = e
+            raise
+        return self.session.shown().get(SPELLED.get(str(name).lower(), str(name).lower()))
 
     def _fetch(self, cur: sqlite3.Cursor) -> list[Any]:
         """The rows of a query, refused (54000) past `catalog_rows` rows or `catalog_bytes` bytes."""
@@ -240,8 +277,7 @@ class Catalog:
             "pg_encoding_to_char": lambda n: "UTF8", "pg_is_in_recovery": lambda: False, "pg_backend_pid": lambda: 1,
             "pg_relation_size": lambda *a: 0, "pg_total_relation_size": lambda *a: 0, "pg_table_size": lambda *a: 0, "pg_indexes_size": lambda *a: 0,
             "pg_size_pretty": lambda n: f"{n} bytes", "txid_current": lambda: 1, "inet_server_addr": lambda: None, "inet_server_port": lambda: None,
-            "current_setting": lambda name, missing_ok=False: s.settings.get(str(name).lower()),
-            "set_config": lambda name, value, local=False: value,
+            "current_setting": lambda name, missing_ok=False: s.shown().get(SPELLED.get(str(name).lower(), str(name).lower())),
             "quote_ident": lambda x: x if re.fullmatch(r"[a-z_][a-z0-9_]*", str(x)) else '"' + str(x).replace('"', '""') + '"',
             "regexp": self._regexp,
             "obj_description": lambda oid, cat=None: self.descriptions.get((oid, 0)),
@@ -257,6 +293,7 @@ class Catalog:
         }
         for name, fn in fixed.items():
             db.create_function(name, -1, fn, deterministic=True)
+        db.create_function("set_config", -1, self._set_config)
 
 
 def _affinity(pgtype: str) -> str:
@@ -300,7 +337,7 @@ def _rows(tables: list[Table], s: Session) -> dict[tuple[str, str], list[dict[st
     out[(pc, "pg_roles")] = [{"oid": 10, "rolname": s.user, "rolsuper": False, "rolinherit": True, "rolcreaterole": False, "rolcreatedb": False,
                               "rolcanlogin": True, "rolreplication": False, "rolconnlimit": -1, "rolbypassrls": False}]
     out[(pc, "pg_user")] = [{"usename": s.user, "usesysid": 10, "usecreatedb": False, "usesuper": False, "userepl": False, "usebypassrls": False}]
-    out[(pc, "pg_settings")] = [{"name": k, "setting": v, "context": "user", "vartype": "string", "source": "default"} for k, v in s.settings.items()]
+    out[(pc, "pg_settings")] = _setting_rows(s)
     out[(pc, "pg_am")] = [{"oid": 2, "amname": "heap", "amtype": "t"}, {"oid": 403, "amname": "btree", "amtype": "i"}]
     out[(pc, "pg_tablespace")] = [{"oid": 1663, "spcname": "pg_default", "spcowner": 10}, {"oid": 1664, "spcname": "pg_global", "spcowner": 10}]
     out[(pc, "pg_collation")] = [{"oid": 100, "collname": "default", "collnamespace": 11, "collowner": 10, "collprovider": "d", "collencoding": -1}]

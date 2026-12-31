@@ -4,6 +4,7 @@ whole number, an empty text (0 to SQL Server), a text that is no date, a day a s
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
 
 import pytest
@@ -185,6 +186,14 @@ def test_a_format_with_no_translation_is_refused_by_name(name):
         dialect(name).finish("SELECT try_strptime(x, '%A %d') FROM r")
     with pytest.raises(QueryError, match="by a written format"):
         dialect(name).finish("SELECT try_strptime(x, f) FROM r")
+    # SQL Server's CONVERT has no number for a month's name beside a year: `STR_TO_TIME`, which it does not have, came out
+    for form in ("%b %Y", "%d %B %Y"):
+        if name == "mssql":
+            with pytest.raises(QueryError, match=re.escape(f"(x, '{form}') in the model's SQL is not translated from DuckDB's to mssql")):
+                dialect(name).finish(f"SELECT strptime(x, '{form}') FROM r")
+        else:
+            assert "STR_TO_TIME" not in dialect(name).finish(f"SELECT strptime(x, '{form}') FROM r")
+    assert "STR_TO_TIME" not in "".join(dialect("mssql").finish(f"SELECT strptime(x, '{form}') FROM r") for form in ("%Y%m", "%d.%m.%Y", "%m/%d/%Y %H:%M", "%B", "%Y%m%d"))
 
 
 @pytest.mark.parametrize("name", OTHERS)

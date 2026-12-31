@@ -6,7 +6,8 @@ from typing import Any
 
 from .calendars import relative, trunc
 from .request_words import _close, _Desc, along, subsets, subtotals
-from .vocabulary import GRAINS, PARTS, Refused
+from .resolver import Resolver
+from .vocabulary import GRAINS, PARTS, Ctx, Refused, scan_refs
 
 
 class Answers:
@@ -151,6 +152,14 @@ class Answers:
                 kept.append(r)
         return kept
 
+    def told_beside(self, by: list[str], along: int) -> tuple[set[str], str]:
+        """The keys of `by` that the period at `along` of names() tells, and its name."""
+        held, self.by = getattr(self, "by", []), by
+        try:
+            return {d for j, d in enumerate(by) if j == along or self.told(along, j)}, self.names()[along]
+        finally:
+            self.by = held
+
     def dated_along(self, by: list[str]) -> int:
         """The key of the rows' date a forecast or a backtest goes along: the finest; refused without it."""
         held, self.by = getattr(self, "by", []), by
@@ -162,25 +171,33 @@ class Answers:
             raise Refused("a forecast along no date of the rows, or along two that cut each other")
         return at[0]
 
-    def forecast_request(self, req: dict, ahead: int) -> dict:
+    def plans_only(self, text: str) -> bool:
+        """Whether every measure a formula reads is counted on facts dated ahead alone."""
+        day = dt.date(2000, 1, 1)
+        r = Resolver(self.m, (day, day), day, self.guards)
+        found = {f for _, _, n, ms in scan_refs(text, self.m.measures) for f in self.facts_under(r.node(n, ms, Ctx(), ()))}
+        return bool(found) and all(self.m.facts[f].ahead for f in found)
+
+    def forecast_request(self, req: dict, calls: list[tuple[int, str]]) -> dict:
         """A request with forecasts: they go along its finest date key (not a cohort's, not a step of life's); the rows fill
-        adds reach the end of the `ahead` periods from the first one as_of does not complete (`fill_to`), while every
+        adds reach the end of the `ahead` periods (of each of `calls`, with what it forecasts) from the first one as_of, or `period` for a plan, does not complete (`fill_to`), while every
         measure still counts the days of `period` only: its value is the one it has without the forecast."""
         by = list(req.get("by") or [])
         along = self.dated_along(by)
-        if any(d in PARTS and d not in self.m.dimensions for d in by):
-            raise Refused("a forecast beside a part of a date, whose rows to come are not filled")
+        names, grain = self.told_beside(by, along)
+        if any(d in PARTS and d not in self.m.dimensions and d not in names for d in by):
+            raise Refused("a forecast beside a part of a date its period has several values of")
         if req.get("period") is None or req.get("fill", True) is False:
             raise Refused("forecast without a period or without fill")
-        as_of, grain = dt.date.fromisoformat(req["as_of"]), by[along]
+        as_of = dt.date.fromisoformat(req["as_of"])
         p = req["period"]
         span = relative(p, as_of) if isinstance(p, str) else tuple(dt.date.fromisoformat(str(v)) for v in p)
-        starts = [trunc(grain, min(as_of, span[1]) + dt.timedelta(days=1))]       # after the last day counted, at the latest
-        while len(starts) <= ahead:                 # the first day of each next period, day by day
-            d = starts[-1]
-            while trunc(grain, d) == starts[-1]:
-                d += dt.timedelta(days=1)
-            starts.append(d)
-        self.horizon = (along, starts)
-        self.fill_to = max(span[1], starts[-1] - dt.timedelta(days=1))
+        self.horizon, self.fill_to = (along,), span[1]
+        for ahead, text in calls:
+            d = trunc(grain, (span[1] if self.plans_only(text) else min(as_of, span[1])) + dt.timedelta(days=1))       # after the last day counted, at the latest
+            for _ in range(ahead):                  # the first day of each next period, day by day
+                start = d
+                while trunc(grain, d) == start:
+                    d += dt.timedelta(days=1)
+            self.fill_to = max(self.fill_to, d - dt.timedelta(days=1))
         return req

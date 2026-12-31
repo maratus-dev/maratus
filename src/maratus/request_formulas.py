@@ -213,12 +213,12 @@ def _having(model: Model, spec: Any) -> list[tuple[str, Allowed]]:
                              "{\"chosen\": \"revenue > 1000 OR orders > 10\"}, \"having\": {\"chosen\": [true]}`")
         if ref is None:
             raise UnknownMeasure(f"having: unknown measure {m!r}", _suggest(str(m), _measure_words(model)))
-        if (flag := is_flag(model, ref.name)) and isinstance(cond, dict) and (bad := [k for k in ("between", "gt", "lt") if k in cond]):
+        if (flag := is_flag(model, ref.name)) and isinstance(cond, dict) and (bad := [k for k in ("between", "gt", "gte", "lt", "lte") if k in cond]):
             raise QueryError(f"having.{m}: a flag is true or false, {bad[0]} does not apply to it")
         if is_payback(model, ref.name):
             out.append((m, _as_days(_allowed(m, cond, "having", _step_or_day))))
         elif is_label(model, ref.name):
-            if isinstance(cond, dict) and (bad := [k for k in ("between", "gt", "lt") if k in cond]):
+            if isinstance(cond, dict) and (bad := [k for k in ("between", "gt", "gte", "lt", "lte") if k in cond]):
                 raise QueryError(f"having.{m}: a measure of text is compared by its words, {bad[0]} does not apply to it")
             out.append((m, _allowed(m, cond, "having", _word)))
         else:

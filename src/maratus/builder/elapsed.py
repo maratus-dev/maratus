@@ -15,6 +15,7 @@ from sqlglot import exp
 from .. import sqltree as t
 from ..formula import qualify
 from ..model import Fact
+from ..model.reached import fills_empty
 from ..model.refs import IDENT
 from ..model.zones import UTC, local_time, utc_time
 from ..sqltree import Piece, duckdb_text
@@ -61,6 +62,16 @@ class _Elapsed(_Core):
         node = self.end_moment_t(replace(f, latest_end=None, end=end), f.table)
         return t.piece("NULL") if node is None else node
 
+    def since_t(self, f: Fact, axis: str) -> exp.Expr:
+        """The `since` of the axis on the entity's row a row of the fact is joined to. SQL with a value over empty columns (`coalesce(born, DATE '2026-01-01')`)
+        has none where the join finds no entity, as a dimension's (model/reached.py); the entity's own rows are there."""
+        ent, base = self.m.entity, (self.m.unzoned or self.m).entity
+        assert ent is not None and base is not None
+        since = t.piece(qualify(ent.axes[axis].since, ent.table))
+        if f.table == ent.table or not fills_empty(base.axes[axis].since):
+            return t.paren(since)
+        return t.case([(t.not_(t.is_null(t.column(ent.key, ent.table))), since)])
+
     def _since_at_t(self, axis: str) -> exp.Expr | None:
         """The `since` of the axis on the entity's row as its wall clock in UTC, when it is an instant."""
         ent, base = self.m.entity, (self.m.unzoned or self.m).entity
@@ -90,7 +101,7 @@ class _Elapsed(_Core):
             return []
         ent = self.m.entity
         assert ent is not None
-        since = [(f'"__ax_at_{a}"', (self._since_at_t(a) or self._utc_t(t.paren(t.piece(qualify(ent.axes[a].since, ent.table)))))
+        since = [(f'"__ax_at_{a}"', (self._since_at_t(a) or self._utc_t(self.since_t(f, a)))
                   if joined else t.cast(t.lit(None), "TIMESTAMP")) for a in hours if self.elapsed_hours(f, a)]
         time = (self._moment_at_t(f) or self._utc_t(self.wall_t(f))) if f.entity and self._whole(f) else self.wall_t(f)
         return [*since, ("__time", time)]

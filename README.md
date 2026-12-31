@@ -26,7 +26,7 @@ and have years of use behind them. maratus is for questions about a customer's l
 customer has lived those 30 days at all, is SQL you write into every measure; here it is `@D30`.
 [One report written in all three](bench/compare/README.md).
 
-Status: early. The interface will still change. DuckDB is the first database and the best tested;
+Status: early. The interface will still change. One person keeps it, in their free time: an issue gets an answer, not always the same day. DuckDB is the first database and the best tested;
 [the others](docs/databases.md) are compared with it row by row, on the versions named there, before a release and not at every change.
 
 ## Install
@@ -141,6 +141,9 @@ A modifier after `@` puts a measure into a context. On a formula it goes down to
 - It does not know what your measures should mean. A measure defined wrong is computed wrong, the same way every time.
 - It does not load or transform data, and it draws no charts. The tables stay where they are;
   [Excel, BI tools and web pages](docs/outputs.md) read the answers.
+- It knows no users and no rights to rows: whoever may ask is answered from every row the connection can read. Give each
+  group a connection of its own rights (row security or views in the database);
+  [`private`](docs/tables.md#columns-no-request-may-read) hides columns, not rows.
 - Snowflake, BigQuery and Databricks are not supported.
 
 ## Databases

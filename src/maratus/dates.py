@@ -10,7 +10,6 @@ from typing import assert_never
 from .model import (
     FIXED,
     Calendar,
-    Grain,
     Retail,
     Shift,
     Unit,
@@ -28,24 +27,10 @@ def _year(y: int) -> int:
     return y
 
 
-def _coarser(grain: Grain, g: Unit, cal: Calendar) -> bool:
-    """Whether periods of g are whole periods of grain (a rollup's): a month of days or of months, a year of quarters, a
-    fiscal quarter of months; a week is whole only in days, a retail month in days or in weeks that start on its day."""
-    if grain in ("day", g):
-        return True
-    match grain:
-        case "month":
-            return g in ("quarter", "year", "fiscal_quarter", "fiscal_year")
-        case "quarter":
-            return g == "year" or (g in ("fiscal_quarter", "fiscal_year") and (cal.fiscal_start or 1) % 3 == 1)
-        case "week":
-            return g.startswith("retail_") and cal.retail is not None and cal.retail.week_start == cal.week_start
-        case "year":
-            return g == "fiscal_year" and cal.fiscal_start == 1
-        case "day":
-            return True
-        case _:
-            assert_never(grain)
+def _coarser(grain: Unit, g: Unit, cal: Calendar) -> bool:
+    """Whether periods of g are whole periods of grain (a rollup's): a month of days or of months, a year of quarters, a fiscal year of
+    fiscal quarters; a week is whole only in days, a retail month in days, in retail weeks or in weeks that start on their day."""
+    return grain == "day" or _whole(grain, g, cal)
 
 
 def _next_start(d: dt.date, grain: Unit, cal: Calendar) -> dt.date:
@@ -85,13 +70,13 @@ def _after(start: dt.date, grain: Unit, cal: Calendar) -> dt.date:
 
 
 def splits(grain: str, shift: Shift) -> bool:
-    """Whether the days of one plain period of `grain` may lie in two periods once the shift moves them, or two of them in one: 28 to 31 January all
-    move to 28 February, a week moved by a month lies in two weeks. Not a day or a week moved by weeks, nor a month moved by months."""
+    """Whether the days of one calendar period of `grain` may lie in two periods once the shift moves them, or two of them in one: 28 to 31 January all
+    move to 28 February, a week moved by a month lies in two weeks. Not a day or a week moved by weeks, nor a month or a fiscal quarter moved by whole ones."""
     if shift.unit in FIXED:
         days = shift.n * (1 if shift.unit == "day" else 7)
-        return grain not in ("day", "week") or (grain == "week" and days % 7 != 0)
-    months = {"month": 1, "quarter": 3, "year": 12, "fiscal_quarter": 3, "fiscal_year": 12}.get(shift.unit)
-    own = {"month": 1, "quarter": 3, "year": 12}.get(grain)
+        return grain not in ("day", "week", "retail_week") or (grain != "day" and days % 7 != 0)
+    sizes = {"month": 1, "quarter": 3, "year": 12, "fiscal_quarter": 3, "fiscal_year": 12}
+    months, own = sizes.get(shift.unit), sizes.get(grain)
     return months is None or own is None or shift.n * months % own != 0
 
 

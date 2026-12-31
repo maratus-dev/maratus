@@ -21,6 +21,7 @@ from .durations import _Durations
 from .elapsed import _Elapsed
 from .facts import _Facts
 from .funnels import _Funnels
+from .guests import _Guests
 from .hours import _Hours
 from .later import _Later
 from .like import _Like
@@ -55,6 +56,6 @@ __all__ = ["ADDITIVE_EMPTY", "DAILY", "REAGG", "_Builder", "_is_calendar", "_lea
 
 
 class _Builder(_Facts, _Beside, _Conditions, _Cohorts, _Dormant, _Trims, _States, _StateRows, _Once, _Running, _Arrivals, _AxisStates, _Durations, _Elapsed, _Hours, _Around, _Windows, _WindowEnds, _Lookups, _QuantileGroups, _Peers, _Like, _Later, _Funnels, _StateRollups, _Moments, _Watermarks, _Projections,
-               _Samples, _Sketches, _Strata, _Noise, _Distinct, _Thresholds, _Reranked, _Beyond, _Bootstrap, _Observed, _Parts, _Clock, _Taken, _Versions, _TotalRows, _Core):
+               _Samples, _Sketches, _Strata, _Noise, _Guests, _Distinct, _Thresholds, _Reranked, _Beyond, _Bootstrap, _Observed, _Parts, _Clock, _Taken, _Versions, _TotalRows, _Core):
     """The pieces of SQL of one statement (fact CTEs, conditions, keys, outliers, windows, states, rollups), and what it
     collects while they are written (notes, the rollups read, CTEs shared by several instances)."""

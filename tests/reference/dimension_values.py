@@ -9,6 +9,7 @@ from maratus.model import AroundRequest, Dimension, FixedDates
 
 from .calculator import calc
 from .calendars import as_date, last_day, moved, stands, trunc
+from .instants import ordering
 from .moments import own_columns
 from .row_order import placed
 from .vocabulary import PLACEHOLDER, Refused
@@ -107,7 +108,7 @@ class DimensionValues:
             return self.data.cache[k]
         src, route, mark = self.m.source(f.table), self.m.route(f, x.table) or (), self.mark(f.name)
         values = self.data.column(self.m.source(x.table), x.table, qualify(x.expr, x.table))
-        ties = [self.data.column(src, f.table, qualify(t, f.table)) for t, _ in x.ties]
+        ties = [{rid: ordering(v) for rid, v in self.data.column(src, f.table, qualify(t, f.table)).items()} for t, _ in x.ties]
         last, own = x.take == "last", None if x.ties else placed(self.data, f, self.data.table(src))
         best: dict = {}
         days = self.counted(d)

@@ -22,6 +22,7 @@ class ResolverState:
         self.insts: dict[Inst, str] = {}
         self.notes: list[Note] = []
         self.shares: dict[str, tuple[str, ...]] = {}      # each share of dimensions as written -> them (filtered_totals.own_total_notes)
+        self.compares: dict[str, exp.Expr] = {}   # each comparison as written -> its shifted side (idle_shifts.py)
         self.unit_checked: set[str] = set()       # the formulas whose units were checked (UNITS_MIXED)
 
     def alias(self, inst: Inst) -> str:

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, assert_never
 from sqlglot import exp
 
 from . import sqltree as t
-from .calcs_along import along, cut, laid_out, together
+from .calcs_along import along, cut, laid_out
 from .calcs_chosen import chosen_columns, chosen_sql_t, owned_t
 from .calcs_forecast_words import SEASONAL, Forecast, Method
 from .calcs_lines import holt_t, line_t, num
@@ -28,6 +28,7 @@ from .dates import MAX_SPINE, _after, _periods, _start
 from .errors import Conflict, NeedsPeriod
 from .model import Calendar, Model, Unit
 from .notes import Note
+from .request_keys import tells
 from .sqltree import Piece
 
 if TYPE_CHECKING:             # request_formulas.py reads formulas through calc_words.py, which reads this module
@@ -40,7 +41,7 @@ __all__ = ["Forecast", "Horizon", "Method", "backtested", "chosen_columns", "cho
 
 @dataclass(frozen=True, slots=True)
 class Horizon:
-    """Where the forecasts of a request go at the latest: along the date key at `key` of `by`, from `first` (the first
+    """Where the forecasts of a request go at the latest: along the date key at `key` of `by` (or of the periods its keys tell together: laid_out), from `first` (the first
     period not whole by `last`, the last day counted: as of 20 March by month, March, whose actual value is a part) for
     `starts`, the first days of the periods forecast; `end` is the day after the last."""
     key: int
@@ -67,7 +68,7 @@ def date_along(by: Sequence[Key], cal: Calendar, word: str = "forecast") -> int:
 def horizon(by: list[Key], last: dt.date, cal: Calendar, ahead: int) -> Horizon:
     """The periods `ahead` forecasts fill when `last` is the last day counted, refused unless they go along a date key of `by`."""
     j = date_along(by, cal)
-    grain: Unit = by[j].grain
+    grain: Unit = laid_out(by, cal)[j].grain
     first = last + dt.timedelta(days=1) if grain == "day" else _start(grain, last + dt.timedelta(days=1), cal)
     starts = [first]
     while len(starts) <= ahead:
@@ -75,8 +76,10 @@ def horizon(by: list[Key], last: dt.date, cal: Calendar, ahead: int) -> Horizon:
     return Horizon(j, first, tuple(starts[:-1]), starts[-1])
 
 
-def forecasts(model: Model, q: Query) -> list[Forecast]:
-    """The forecasts the request's measures hold (those `having` reads too), in their formulas and the formulas they read."""
+def forecasts(model: Model, q: Query) -> list[tuple[Forecast, bool]]:
+    """The forecasts the request's measures hold (those `having` reads too), in their formulas and the formulas they read; with each whether
+    all it reads is dated ahead (a plan), which as_of does not end."""
+    from .builder.samples import _bases
     from .calc_words import _calc
     from .resolve import Resolver
     if not any(x.expr and "forecast" in x.expr.lower() for x in model.measures.values()):     # no formula holds one: nothing to resolve
@@ -86,7 +89,9 @@ def forecasts(model: Model, q: Query) -> list[Forecast]:
     for name in dict.fromkeys([*q.measures, *(m for m, _ in q.having)]):
         for node in r.ref(name).walk():
             if (c := _calc(node)) is not None and c.forecast is not None:
-                out.append(c.forecast)
+                alias = {a: i for i, a in r.insts.items()}
+                read = [b for x in c.x.find_all(exp.Column) if (i := alias.get(x.name)) is not None for b in _bases(model, i.measure)]
+                out.append((c.forecast, bool(read) and all(model.facts[str(b.fact)].ahead for b in read)))
     return out
 
 
@@ -103,7 +108,7 @@ def backtested(model: Model, q: Query) -> bool:
 
 def extend(model: Model, q: Query) -> tuple[Query, Horizon | None, list[Note]]:
     """The request whose rows `fill` adds reach the end of the periods its forecasts fill at the latest (`fill_to`: the
-    periods after the last day counted, the end of `period`, not after as_of; a forecast starts earlier where its
+    periods after the last day counted, the end of `period`, not after as_of but for a plan's; a forecast starts earlier where its
     measure is whole up to an earlier day: a life window, a fact's own last day of data), their horizon, and the note
     that says so; the request as it is without forecasts. Every measure still counts the days of `period` only, and is
     empty in the rows added. Refused where the forecast rows cannot be made: without `period` (the periods fitted),
@@ -125,16 +130,18 @@ def extend(model: Model, q: Query) -> tuple[Query, Horizon | None, list[Note]]:
                        "reads every period before them: not with \"fill\": false")
     if not found:
         return q, None, []
-    if part := next((k.name for k in by if k.kind == "part"), None):
-        told = next((x.key.name for x in reversed(together(by, model.calendar))), None)
-        raise Conflict(f"forecast(...) beside {part} is not built: the periods to come are not filled for a part of a date; "
-                       + (f"break down by {told} itself" if told else f"leave {part} out of `by`"))
-    h = horizon(by, min(q.as_of, q.period[1]), model.calendar, max(f.ahead for f in found))
+    known = min(q.as_of, q.period[1])
+    h = max((horizon(by, q.period[1] if planned else known, model.calendar, f.ahead) for f, planned in found), key=lambda x: x.end)
+    key = laid_out(by, model.calendar)[h.key]         # by year and month_of_year the month the two tell
+    parts = [k for k in by if k.kind == "part"]
+    if part := next((k.name for k in parts if not tells(key, k, model.calendar)), None):
+        raise Conflict(f"forecast(...) beside {part} is not built: it goes along {key.name}, and each value of {part} would be a series over a part of its days; "
+                       f"leave {part} out of `by`")
     last = h.end - dt.timedelta(days=1)
     if last <= q.period[1]:
-        return q, h, []
-    if len(_periods(by[h.key].grain, (q.period[0], last), model.calendar)) > MAX_SPINE:
-        raise Conflict(f"forecast(...): {by[h.key].name} has more than {MAX_SPINE} periods in `period`, too many to fill in: give a shorter `period`")
+        return replace(q, fill_to=q.period[1]) if parts else q, h, []          # the parts of the days after as_of too, as the periods are
+    if len(_periods(key.grain, (q.period[0], last), model.calendar)) > MAX_SPINE:
+        raise Conflict(f"forecast(...): {key.name} has more than {MAX_SPINE} periods in `period`, too many to fill in: give a shorter `period`")
     return replace(q, fill_to=last), h, [Note("FORECAST", f"rows added past `period` (it ends on {q.period[1]}) for the periods the forecasts fill, up to "
                                                      f"{last} at the latest: every measure counts the days of `period` only, and is empty in them")]
 

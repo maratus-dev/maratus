@@ -4,10 +4,11 @@ Loading a model checks it against itself; this checks it against a database. Pro
 fail: a table that cannot be read, a column the model reads that is not there, an expression the database cannot bind,
 a key that repeats (every fact row joined to it would be counted more than once). Notes are facts about the data the
 answers depend on: fact rows whose key has no row in the joined table form the empty group of its dimensions, rows
-of an unknown entity belong to no cohort, rows without an entity are ranked by no trim (how many), a fact
+of an unknown entity belong to no cohort, several rows of a whole period (`grain`) that nothing in the model tells apart are each added up, rows without an entity are ranked by no trim (how many), a fact
 that declares no entity though its table has a column that names it is counted by its rows' own dates (undeclared.py), a row of intervals that ends before it starts holds on no day, and rows of a
 `until_next` key that start at the same moment hold in an order the data does not give. A hint is a note too: a distinct
 count of a state whose value never has two rows in force at once is the same number as a count, which is faster.
+A table with columns private by their names (an email, a token) and no `private` list is named (private_names.py).
 With rollups, the notes also say which rollups the saved requests and controls read, and why the others are not read.
 """
 from __future__ import annotations
@@ -27,15 +28,18 @@ from .join_types import WRITINGS, Converted, column_types, conversions, repeats_
 from .model import Dimension, Entity, Fact, Model, Saved
 from .model.joined import as_written
 from .model.zones import UTC, utc_time
+from .period_rows import same_rows_said
+from .private_names import private_notes
 from .profile_catalog import read_catalog
 from .profile_checks import ends_early_sql, overlaps_sql
 from .repeated_sums import RepeatedSum, columns_by, per_key
 from .repeated_sums import candidates as summing
 from .request import Compiled, RollupUse
-from .row_order import neighbours_t, order_t
+from .row_order import after_t
 from .sqltree import duckdb_text
 from .totals_likely import candidates, judged, likely_sql, unmatched_sql
 from .undeclared import undeclared
+from .unordered import Order, orders, unordered_said
 from .version_rows import several_said, several_sql
 
 
@@ -145,6 +149,10 @@ def check_model(model: Model, rows: Callable[[str], list[Any]], rel: Callable[[s
             if kept.default == "total" and f.table in readable and (f.table, kept.column) not in missing and (days := number(unmatched_sql(f, rel(f.table), kept))):
                 notes.append(f"fact {f.name}: stored_totals: {kept.column}: " + (f"{days:,} {'day has' if days == 1 else 'days have'} rows and no" if f.date else "there is no")
                              + f" row of '{kept.values[0]}': a measure that does not name {kept.column} reads nothing there; default: parts adds the others up")
+        if f.table in readable:
+            same: list[str] = []                   # a dimension that does not bind is told above
+            fault(lambda f=f, same=same: same.extend(same_rows_said(model, f, rel(f.table), lambda sql: rows(finish(sql))[0], lambda x: fine(f.table, f.date, x))))       # type: ignore[misc]
+            notes += same
         if f.table in readable and (likely := undeclared(model, f, lambda c, t=f.table: error(f"SELECT {t}.{c} FROM {rel(t)} AS {t} WHERE 1 = 0") is None)):      # type: ignore[misc]
             notes.append(likely)
         if f.entity and ent and f.table != ent.table:
@@ -163,6 +171,7 @@ def check_model(model: Model, rows: Callable[[str], list[Any]], rel: Callable[[s
                 notes.append(f"fact {f.name}: {held.said}: a measure that does not name {column} adds them up; stored_totals: {{{column}: {held.value}}} says which to read")
     _, names = tables_read(model, rel)
     listed = read_catalog((dialect or DuckDB()).name, sorted(set(names.values())), rows).columns
+    notes += private_notes(model, names, listed)
     for f in summing(model):                   # a sum over a value that is one per key of several rows: the freight of an order on its lines
         if f.table in readable and not any(t == f.table for t, _ in missing):
             told: list[RepeatedSum] = []           # a value that does not bind is told above
@@ -173,35 +182,19 @@ def check_model(model: Model, rows: Callable[[str], list[Any]], rel: Callable[[s
             orphans(t, c, jt, "the entity" if ent and t == ent.table else f"table {t}")
 
     # 4. rows of intervals that end before they start, and rows of an `until_next` key that start at the same moment
+    ordered: dict[str, list[Order]] = {}
+    for o in orders(model, rel):
+        ordered.setdefault(o.fact, []).append(o)
     for f in model.facts.values():
         if not f.interval or f.table not in readable or not fine(f.table, f.date, f.end):
             continue
-        t, start = f.table, f.start(f.table)
-        if f.until in ("to", "last_day") and f.end:
-            if count := number(ends_early_sql(f, rel(t))):
-                notes.append(f"fact {f.name}: {count:,} rows end before they start ({f.until} before from); they hold on no day "
-                             f"and end on the day they start")
-        elif f.until == "until_next" and f.end:
-            moment = ", ".join([f"{t}.{f.end}", *(duckdb_text(o.this) for o in order_t(f, t))])
-            count = number(f"SELECT sum(n) FROM (SELECT count(*) AS n FROM {rel(t)} AS {t} WHERE {start} IS NOT NULL "
-                           f"GROUP BY {moment} HAVING count(*) > 1) AS d")
-            if count:
-                notes.append(f"fact {f.name}: {count:,} rows start at the same moment as another row of the same {f.end}; which of them "
-                             f"holds after that moment is not defined (the others hold for no time): "
-                             f"{'a finer `time`' if f.time else 'a `time` column'}, or `ties`, would order them")
+        if f.until in ("to", "last_day") and f.end and (count := number(ends_early_sql(f, rel(f.table)))):
+            notes.append(f"fact {f.name}: {count:,} rows end before they start ({f.until} before from); they hold on no day and end on the day they start")
+        notes += [unordered_said(o, count) for o in ordered.get(f.name, ()) if not o.names and (count := number(o.sql))]
     for f in model.facts.values():         # the rows of a key in their order: those at the same moment have none
         if f.of or f.table not in readable or not fine(f.table, f.date, *f.sequence, *(c for _, keys in f.row_number for c in keys), *(sql for _, sql in f.along), *(x for p in f.pairs for x in (p.where, p.expr))):
             continue
-        beside = "; ".join(f"{word}: " + ", ".join(n for n, _ in refs) for word, refs in (("previous", f.previous), ("next", f.next), ("counters", tuple((c.name, c.of) for c in f.counters))) if refs)
-        ordered = [(f.sequence, f"which of them is the previous row of the other ({beside}) is not defined")] if f.along and f.sequence else []
-        ft = f.table
-        for columns, unsaid in [*ordered, *((keys, f"which of them has the lower {n} is not defined") for n, keys in f.row_number)]:
-            moment = ", ".join([*(f"{ft}.{k}" for k in columns), *(duckdb_text(o.this) for o in neighbours_t(f, ft))])
-            count = number(f"SELECT sum(n) FROM (SELECT count(*) AS n FROM {rel(ft)} AS {ft} WHERE {' AND '.join(f'{ft}.{k} IS NOT NULL' for k in columns)} "
-                           f"GROUP BY {moment} HAVING count(*) > 1) AS d")
-            if count:
-                notes.append(f"fact {f.name}: {count:,} rows are at the same moment as another row of the same {', '.join(columns)}; {unsaid}: "
-                             f"{'a finer `time`' if f.time else 'a `time` column'}, or `ties`, would order them")
+        notes += [unordered_said(o, count) for o in ordered.get(f.name, ()) if o.names and (count := number(o.sql))]
     notes += [said for _, said in forms(model)]
     # 5. a distinct count of a state whose value never has two rows in force at once: a count is the same number, faster
     seen_spans: dict[tuple[str, str, bool], int] = {}
@@ -277,7 +270,7 @@ def _in_force_rows(model: Model, f: Fact, per: Dimension, rel: Callable[[str], s
     def at(wall: str, instant: str | None = None) -> str:
         return wall if zone is None else instant or utc_time(wall, f"'{zone}'")
     if f.until == "until_next":
-        src = f"(SELECT __y.*, lead({at(f.start('__y'), f.utc('__y', f.date))}) OVER (PARTITION BY __y.{f.end} ORDER BY {', '.join(duckdb_text(o) for o in order_t(f, '__y'))}) AS __next FROM {src} AS __y)"
+        src = f"(SELECT __y.*, {duckdb_text(after_t(f, '__y', at(f.start('__y'), f.utc('__y', f.date))))} AS __next FROM {src} AS __y)"
         end: str | None = f"{t}.__next"
     elif f.until and f.end:
         raw = qualify(f.end, t)

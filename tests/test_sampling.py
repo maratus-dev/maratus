@@ -356,6 +356,18 @@ def test_the_flag_in_total_rows_and_its_name_is_taken():
         shop_engine("duckdb").compile({"measures": ["is_few_sampled"], "formulas": {"is_few_sampled": "orders * 2"}, "as_of": "2026-04-30", "sample": 0.5})
 
 
+def test_the_flag_is_true_in_a_total_without_a_value(con):
+    """The total of the rows shown is empty for a measure that lifts `period`, and for one by some of the keys: no sampled entity stands in that cell, so it is
+    flagged as every empty cell is, though each row above has over 60 sampled buyers. Values by hand, over every day up to as_of."""
+    ref = "orders@ignore(period)"
+    rows = Engine.from_file(MODEL, con=con).run({"measures": [ref], "by": ["country"], "period": ["2026-02-01", "2026-03-31"], "as_of": "2026-04-30", "sample": 0.5,
+                                                 "sort": [ref, "desc"], "limit": 2, "totals": "shown"}).rows
+    hand = con.execute("""SELECT c.country, 2 * count(*), count(DISTINCT o.customer_id) FROM orders o JOIN customers c USING (customer_id)
+                          WHERE o.order_date <= DATE '2026-04-30' AND md5(c.customer_id::VARCHAR)[1:8] < '80000000' GROUP BY 1 ORDER BY 2 DESC LIMIT 2""").fetchall()
+    assert min(n for _, _, n in hand) > 60
+    assert [(r[0], r[1], *r[-2:]) for r in rows] == [*((c, n, False, False) for c, n, _ in hand), (None, None, True, True)]
+
+
 def test_having_on_a_measure_the_sample_cannot_estimate_is_said():
     """The condition on campaigns (a distinct count of other values) keeps no row of the sample: the note names it though the
     answer does not show it; one the sample estimates has no such note."""

@@ -330,3 +330,68 @@ def test_check_counts_the_rows_with_none_in_force_by_instants(con):
            "dimensions": {"currency": {"table": "currencies", "expr": "cur"}, "rate": {"fact": "rates", "expr": "rate", "per": "currency"}}, "measures": {"euros": {"fact": "sold", "agg": "sum", "expr": "amount * {rate}"}}}
     assert not [n for n in Engine(build(raw), con=con).check().notes if "in force" in n]
     assert answer(con, {"measures": ["euros"], **AS_OF}, raw) == [(10,)]
+
+
+BOOKED = """
+CREATE TABLE booked (event INTEGER, who TEXT, day DATE, at_ TIMESTAMPTZ, moved TIMESTAMPTZ, status TEXT, price INTEGER);
+INSERT INTO booked VALUES (1, 'a', '2026-10-25', '2026-10-25 00:30:00+00', NULL, 'open', 10), (2, 'a', '2026-10-25', '2026-10-25 01:10:00+00', NULL, 'closed', 20);
+CREATE TABLE people (who TEXT);
+INSERT INTO people VALUES ('a');
+"""
+TIED = """
+name: booked
+timezone: Europe/Berlin
+tables:
+  booked: {zoned: [at_, moved]}
+  ends: {groups: {of: booked, per: who, columns: {went: {agg: last, expr: status}}}}
+  own_ends: {groups: {of: booked, per: who, order: "KEY", columns: {left_as: {agg: last, expr: status}}}}
+entity: {table: people, key: who}
+facts:
+  booked: {date: day, entity: who, ties: "KEY", previous: {before: price}, next: {after: price}, row_number: {nth: who}}
+  holds: {table: booked, from: day, until_next: who, entity: who, ties: "KEY"}
+  prices: {changes: {of: booked, key: who, value: price}}
+  publications: {table: booked, date: day, versions: {version: "KEY", per: who}}
+  ends: {table: ends}
+  own_ends: {table: own_ends}
+dimensions:
+  event: {table: booked}
+  last_status: {fact: booked, take: last, expr: status}
+  by_own_ties: {fact: booked, take: last, expr: status, ties: "KEY desc"}
+  went: {table: ends}
+  left_as: {table: own_ends}
+measures:
+  events: {fact: booked, agg: count}
+  before: {fact: booked, agg: sum, expr: before}
+  after: {fact: booked, agg: sum, expr: after}
+  nth: {fact: booked, agg: sum, expr: nth}
+  held: {fact: holds, agg: sum, expr: price, read: closing}
+  level: {fact: booked, agg: sum, expr: price, read: closing}
+  in_force: {fact: prices, agg: sum, expr: price, read: closing}
+  published: {fact: publications, agg: sum, expr: price}
+  ends: {fact: ends, agg: count}
+  own_ends: {fact: own_ends, agg: count}
+"""
+
+
+@pytest.mark.parametrize("key", ["at_", "coalesce(moved, at_)", "at_ + INTERVAL 1 HOUR"])
+def test_rows_of_one_day_stand_in_the_order_of_the_instants(con, key):
+    """Opened at 00:30 UTC (02:30 in Berlin, summer time), closed 40 minutes later at 01:10 UTC (02:10, winter time), both booked on the day alone: whatever key orders rows, the closing
+    is the later one. By the clocks the last status was `open`, the price in force 10 and the numbers 2, 1."""
+    con.execute("DROP TABLE IF EXISTS booked; DROP TABLE IF EXISTS people; " + BOOKED)
+    raw = yaml.safe_load(TIED.replace("KEY", key))
+    assert sorted(answer(con, {"measures": ["before", "after", "nth"], "by": ["event"], **AS_OF}, raw)) == [(1, None, 20, 1), (2, 10, None, 2)]
+    assert answer(con, {"measures": ["held", "level", "in_force", "published"], **AS_OF}, raw) == [(20, 20, 20, 20)]
+    assert answer(con, {"measures": ["published@version(first)"], **AS_OF}, raw) == [(10,)]
+    for d, x in (("last_status", "events"), ("by_own_ties", "events"), ("went", "ends"), ("left_as", "own_ends")):
+        assert [r[0] for r in answer(con, {"measures": [x], "by": [d], **AS_OF}, raw)] == ["closed"], d
+    for name in DIALECTS:
+        assert Engine(build(copy.deepcopy(raw)), dialect=name).sql({"measures": ["before", "held", "published"], **AS_OF})
+
+
+def test_a_key_that_reads_the_clock_orders_by_it(con):
+    """`hour(at_)` is 2 for both rows: they are at one place, and a fact of changes takes the greater price. By the minute the opening, 02:30, is the later one."""
+    con.execute("DROP TABLE IF EXISTS booked; DROP TABLE IF EXISTS people; " + BOOKED)
+    raw = yaml.safe_load(TIED.replace("KEY", "hour(at_)"))
+    assert answer(con, {"measures": ["in_force"], **AS_OF}, raw) == [(20,)]
+    raw["facts"]["booked"]["ties"] = "minute(at_)"
+    assert answer(con, {"measures": ["in_force"], **AS_OF}, raw) == [(10,)]

@@ -172,6 +172,30 @@ def test_a_breakdown_with_the_rows_of_a_key_in_the_empty_group_says_so(broken):
     assert len(said) == 1 and "empty group of country" in said[0] and "a condition on country" in said[0]
 
 
+def test_the_note_counts_the_rows_an_answer_is_short_of(broken):
+    """The rows joined to such a key, not the keys alone. Campaign 3 has order 3; the south, two tables away, the same one, once, though campaign 3 is written twice;
+    customer 2, of FR or of IT, has orders 3 and 4."""
+    assert "leaves out the rows of that key (1 of orders over all the history, by the data profile; but for one that keeps" in _lost(broken, measures=["revenue"], filters={"channel": ["social"]})[1][0]
+    assert "the rows of that key (1 of orders over" in _lost(broken, measures=["revenue"], by=["manager"])[1][0]
+    assert "the rows of that key (2 of orders over" in _lost(broken, measures=["revenue"], by=["country"])[1][0]
+    # campaign 9, paid and social, brought nobody: nothing is lost, and nothing said of it but that the key repeats
+    c = shop(**{**CLEAN, "campaigns": CLEAN["campaigns"] + ", (9, 'paid', 'north', true), (9, 'social', 'north', true)"})
+    assert _lost(c, measures=["revenue"], filters={"channel": ["paid"]}) == (((130,),), [])
+    # nobody had the time to count: the keys alone, as after a load
+    late = Engine(build(RAW), con=c, profile_seconds=1e-9)
+    said = [str(n) for n in late.run({"measures": ["revenue"], "filters": {"channel": ["paid"]}, "as_of": AS_OF}).notes if n.code == "KEY_ROWS_DIFFER"]
+    assert late.profile.differing_rows == () and len(said) == 1 and "leaves out the rows of that key (but for" in said[0]
+
+
+def test_the_orphans_beyond_a_repeated_key_are_counted_once():
+    """Campaign 1, written twice, is of the agency east, which is no agency: order 1 is one row without an agency, not two."""
+    c = shop(**{**CLEAN, "campaigns": "(1, 'paid', 'east', true), (1, 'paid', 'east', true), (2, 'organic', 'north', true), (3, 'paid', 'south', true)"})
+    e = Engine(build(RAW), con=c)
+    r = e.run({"measures": ["revenue"], "by": ["manager"], "as_of": AS_OF, "totals": True})
+    said = [str(n) for n in r.notes if n.code == "ORPHANS_IN_DATA"]
+    assert e.profile.orphaned("orders", "agencies", "agency") == 1 and len(said) == 1 and said[0].startswith("orders: 1 row of all its history") and r.rows[-1][1] == 187
+
+
 def test_where_the_rows_of_a_key_agree_nothing_is_lost_and_nothing_said(broken):
     """The agency of a campaign is the same in both its rows, and a customer brought by campaign 1: read, and no such note; nor where the column is not read."""
     raw = copy.deepcopy(RAW)

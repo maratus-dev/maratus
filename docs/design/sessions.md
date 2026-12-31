@@ -31,7 +31,8 @@ game's events could not make play sessions of them, and every web log without a 
    differently, and one of them would land in the session before.
 9. **A row without its `time`** is at the midnight of its day, the rule of every window that counts hours (SEMANTICS 4 and 5).
 10. **A day without a time makes a session a day**. Over a DATE column every row of a day is at one moment, so a pause of 30 minutes parts no two of
-   them. It is not refused when the model is loaded, which does not know the types; the answer that reads the sessions says so (`COLUMN_TYPE`, by the data profile).
+   them. It is not refused when the model is loaded, which does not know the types; the answer that reads the sessions says so (`COLUMN_TYPE`, by the data profile). Of a union each part has a type of its own: the rows
+   of a part of days stand at midnight among the times of the others, in sessions of their own, and the note names the part.
 
 ## Episodes: sessions of intervals
 

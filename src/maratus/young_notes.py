@@ -12,6 +12,7 @@ from sqlglot import expressions as exp
 
 from .builder import _Builder
 from .data_profile import Profile
+from .dates import _next_start
 from .model import life_name
 from .model.refs import each_of
 from .notes import LeftOut, Note, Partly
@@ -41,6 +42,7 @@ def left_out(b: _Builder, exprs: Sequence[tuple[str, exp.Expr]], insts: Mapping[
     for note, of in partly.items():
         if isinstance(note, Partly):
             note.instead = tuple(told(of))
+            note.later = _later(b, [i for i in of if i not in said])
     b.notes.extend(told({i for i in insts if i not in said and not any(i in of for of in partly.values())}))
 
 
@@ -52,14 +54,33 @@ def _left_after(b: _Builder, i: Inst) -> dt.date | None:
         return None
     if (b.m.measures[i.measure].per or "").startswith("cohort_"):
         return None
+    return old if old < _asked_until(b, i) else None
+
+
+def _asked_until(b: _Builder, i: Inst) -> dt.date:
+    """The last cohort day the request asks the instance for."""
     ends = [s[1] for s in (b.span(i), b.q.cohort) if s] + ([i.cut.last] if i.cut and i.cut.last else [])
-    return old if old < min([*ends, b.as_of]) else None
+    return min([*ends, b.as_of])
 
 
-def _note(b: _Builder, after: dt.date, insts: Sequence[Inst], names: Sequence[str]) -> LeftOut:
+def _later(b: _Builder, insts: Sequence[Inst]) -> tuple[LeftOut, ...]:
+    """The notes of the cohorts after the row PARTLY_LIVED names, all of them too young: retention@life(1, 30) as of 20 April ends with the row of March, whose part up to
+    the 21st it counts, and April has no row. By one key of cohorts; the instances another note says it of (AFTER_AS_OF: other measures make their rows) are not given."""
+    found: dict[dt.date, list[Inst]] = {}
+    for i in insts:
+        keys, old = b.cohort_keys(i), _left_after(b, i)
+        if old is None or len(keys) != 1:
+            continue
+        last = _next_start(old, b.by[keys[0]].grain, b.m.calendar) - dt.timedelta(days=1)       # the last day of the row's own cohort period
+        if last < _asked_until(b, i):
+            found.setdefault(last, []).append(i)
+    return tuple(_note(b, last, of, [_show(i) for i in of], row=False) for last, of in found.items())
+
+
+def _note(b: _Builder, after: dt.date, insts: Sequence[Inst], names: Sequence[str], row: bool = True) -> LeftOut:
     who = dict(x for i in insts for x in _lives(b, i, after))
     windows = ", ".join(dict.fromkeys(life_name(i.life) for i in insts if i.life))
-    note = LeftOut("YOUNG_COHORTS", f"{', '.join(dict.fromkeys(names))}: {' and '.join(who)} are not counted: they have not lived {windows} by as_of ({b.as_of}), "
+    note = LeftOut("YOUNG_COHORTS", f"{', '.join(dict.fromkeys(names))}: {' and '.join(who)} {'are not counted' if row else 'have no row'}: they have not lived {windows} by as_of ({b.as_of}), "
                                     "so there is no value for them yet")
     note.after, note.starts = after, tuple(who.values())
     return note

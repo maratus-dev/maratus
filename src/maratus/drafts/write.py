@@ -95,7 +95,7 @@ FOLD = 40  # a difference of more rows is folded in the report (<details>)
 
 def report(title: str, plan: Plan, model: dict[str, Any], said: dict[tuple[str, str], Said], disagreements: Sequence[Disagreement],
            reconciled: str, counts: dict[str, int], skipped: Sequence[tuple[int, str]], dropped: Sequence[tuple[str, str, str]],
-           readings: Sequence[Any] = ()) -> str:
+           readings: Sequence[Any] = (), missed: Sequence[tuple[str, tuple[int, ...]]] = ()) -> str:
     out = [f"# A draft of the business rules from {title}", ""]
     measures = model.get("measures", {})
     out.append(f"{counts['entries']} entries in the log; {counts['read']} queries read, {counts['unread']} not read, {counts['skipped']} skipped. "
@@ -142,6 +142,11 @@ def report(title: str, plan: Plan, model: dict[str, Any], said: dict[tuple[str, 
         for r in readings:
             others = "; ".join(f"{_number(v)} {w}" for w, v in r.others)
             out.append(f"- `{r.control}`, `{r.measure}`: {_number(r.value)} as read; {_cell(others)}")
+    if missed:
+        out += ["", "## Easily missed in the queries", "",
+                ("What a query's SQL does that its reader may not see, counted in the data. The draft counts as the query does; whether it was meant, "
+                 "only its author knows."), ""]
+        out += [f"- quer{'y' if len(ns) == 1 else 'ies'} {', '.join(str(n) for n in ns)}: {_cell(text)}" for text, ns in missed]
     out += ["", "## Not read, left out", ""]
     for n, why in skipped:
         out.append(f"- query {n}: {_cell(why)}")

@@ -17,7 +17,7 @@ from ..model.durations import COVERED, COVERING, seconds_in, written_agg
 from ..model.zones import UTC
 from ..orphans import Emptied
 from ..resolve import Inst
-from ..row_order import order_t
+from ..row_order import after_t
 from ..sqltree import Piece
 from .elapsed import _Elapsed
 from .sql import Source
@@ -79,10 +79,8 @@ class _Durations(_Elapsed):
 
     def next_row_t(self, f: Fact, alias: str) -> list[exp.Expr]:
         """The columns a row that holds until the next of its key has of that one: its start (`__next`), and beside it the instant where one tells."""
-        def next_(start: Piece) -> exp.Expr:
-            return t.window(t.func("lead", start), [t.column(str(f.end), alias)], order_t(f, alias))
         at = self.next_start_t(f, alias)
-        return [t.aliased(next_(t.piece(f.start(alias))), "__next"), *([t.aliased(next_(at), NEXT_AT)] if at is not None else [])]
+        return [t.aliased(after_t(f, alias, t.piece(f.start(alias))), "__next"), *([t.aliased(after_t(f, alias, at), NEXT_AT)] if at is not None else [])]
 
     def held_second_t(self, f: Fact, column: str) -> exp.Expr:
         """SQL on a row of the fact's table of a column in SECONDS_HELD: the end is the earlier of the row's own and the

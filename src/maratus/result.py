@@ -17,6 +17,7 @@ from .request import CHART_ROWS, FEW, FRACTION, HIGH, LOW
 
 EMPTY = "—"
 TYPES = ("date", "timestamp", "number", "string", "boolean", "null")
+MAX_FORMATS = 200                    # labels of a workbook, each a number format of its own: Excel keeps between 200 and 250
 META = "maratus"          # the key of the notes in the metadata of an Arrow table or a Parquet file
 
 
@@ -51,9 +52,10 @@ def answer_schema() -> dict[str, Any]:
                                                                  "be the text -Infinity (the bin below the first edge of `bins`)"},
                     "labels": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False, "required": ["value", "label"], "properties": {
-                            "value": {"type": "number"}, "label": {"type": "string"}}},
+                            "value": {"type": ["number", "string"]}, "label": {"type": "string"}}},
                                "description": "how people read the values of a key: a bracket of days of life, keyed by its first day, "
-                                              "1 -> \"1-6\", 30 -> \"30+\" (a step of life of the model's own); the rows keep the value"}}}},
+                                              "1 -> \"1-6\", 30 -> \"30+\" (a step of life of the model's own), a bin, 500 -> \"500-999\", "
+                                              "a fiscal or retail period, 2026-02-01 -> \"FY2027-Q1\"; the rows keep the value"}}}},
             "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}},
                      "description": "one value per column, in the order of `columns`"},
             "notes": {"type": "array", "items": {
@@ -159,7 +161,8 @@ class Result:
         dates and numbers as numbers, the header frozen and a filter on it, the total rows in bold; the sheet `notes`
         with the notes, the request and the SQL, so that a file sent on still says what its numbers cannot show. A key
         with labels (a bracket of days of life) keeps its number in the cell and shows the label through the cell's
-        number format: 1 reads "1-6", and sorting and filtering still go by the number."""
+        number format: 1 reads "1-6", 1 February 2026 "2026-02-01 FY2027-Q1", and sorting and filtering still go by the number (Excel keeps some 200 formats of a
+        workbook's own: with more labels than MAX_FORMATS the cells show the keys)."""
         try:
             import xlsxwriter
         except ModuleNotFoundError as e:
@@ -173,6 +176,8 @@ class Result:
                 sheet.set_column(j, j, max(10, min(40, len(c) + 2)))
             flags = len(self.flags) or int(bool(self.columns) and self.columns[-1] == "is_total")
             labels = {j: dict(self.labels[c]) for j, c in enumerate(self.columns) if self.labels and c in self.labels and c in self.keys}
+            if len({text for named in labels.values() for text in named.values()}) > MAX_FORMATS:
+                labels = {}
             shown: dict[tuple[str, bool], Any] = {}         # a number format that is the label itself, as text: "1-6"
             for i, row in enumerate(self.rows, start=1):
                 bold = any(v is True for v in row[len(row) - flags:]) if flags else False
@@ -180,8 +185,10 @@ class Result:
                     if j in labels and (text := labels[j].get(v)) is not None:
                         key = (text, bold)
                         if key not in shown:
-                            shown[key] = wb.add_format({"bold": bold, "num_format": '"' + text.replace('"', '""') + '"'})
-                        if math.isinf(v):       # the bin below the first edge: a cell holds no infinity, so its label as text
+                            shown[key] = wb.add_format({"bold": bold, "num_format": ("yyyy-mm-dd " if isinstance(v, dt.date) else "") + '"' + text.replace('"', '""') + '"'})
+                        if isinstance(v, dt.date):          # a period of the calendar: its first day, then its name
+                            sheet.write_datetime(i, j, v, shown[key])
+                        elif math.isinf(v):       # the bin below the first edge: a cell holds no infinity, so its label as text
                             _write_cell(sheet, i, j, text, fmt, bold)
                         else:
                             sheet.write_number(i, j, float(v) if isinstance(v, Decimal) else v, shown[key])
@@ -209,7 +216,10 @@ class Result:
         numeric = [all(isinstance(r[j], (int, float, Decimal)) or r[j] is None for r in rows) and any(r[j] is not None for r in rows)
                    for j in range(len(self.columns))]
         labels = [dict(self.labels[c]) if self.labels and c in self.labels and c in self.keys else {} for c in self.columns]
-        return [[(labels[j].get(v) if labels[j] else None) or (empty if v is None else _cell(v, digits)) for j, v in enumerate(r)] for r in rows], numeric, len(self.rows) - len(rows)
+        def read(j: int, v: Any) -> str:
+            text, cell = labels[j].get(v) if labels[j] else None, empty if v is None else _cell(v, digits)
+            return cell if text is None else f"{cell} {text}" if isinstance(v, dt.date) else text        # a period is told by its first day, and named
+        return [[read(j, v) for j, v in enumerate(r)] for r in rows], numeric, len(self.rows) - len(rows)
 
     def text(self, digits: int = 2, max_rows: int | None = 50) -> str:
         """The rows as an aligned text table; numbers are rounded for reading only."""

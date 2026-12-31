@@ -14,13 +14,15 @@ import re
 import pytest
 import yaml
 from conftest import MODEL, NOTE_CODES
+from test_engine import read_xlsx
 
-from maratus import Engine, ModelError, QueryError, build
+from maratus import Engine, ModelError, QueryError, build, compile_query, rollup_sql
 from maratus import sqltree as t
 from maratus.compiler import Conflict, UnknownDimension
-from maratus.dates import _start
+from maratus.dates import _start, splits
 from maratus.dialect import dialect
-from maratus.model import Calendar, Retail
+from maratus.key_labels import PeriodLabels
+from maratus.model import Calendar, Retail, Shift
 
 AS_OF = "2026-06-30"
 FQ = "CAST(date_trunc('quarter', {} - INTERVAL 1 MONTH) + INTERVAL 1 MONTH AS DATE)"     # fiscal year from February
@@ -304,3 +306,116 @@ def test_the_catalog_and_explain_name_the_calendar_and_the_date(engine):
     pattern = re.compile(schema["properties"]["period"]["anyOf"][1]["pattern"].removeprefix("(?i)"), re.IGNORECASE)
     assert pattern.match("last 2 fiscal quarters") and pattern.match("this retail_month") and not pattern.match("this fiscal day")
     assert NOTE_CODES
+
+
+def test_a_fiscal_period_is_named_by_the_year_it_ends_in(con):
+    """The year from February 2026 to January 2027 is FY2027 (Power BI's samples, dbt's fiscal calendar), and FY2026 with `year_named: start` (Looker):
+    2026-02-01 starts its first quarter, 2025-11-01 the fourth of the year before. A year from January has one name either way."""
+    request = {"measures": ["orders"], "by": ["fiscal_quarter"], "as_of": AS_OF, "totals": True}
+    raw = _raw()
+    got = Engine(build(raw), con=con).run(request)
+    assert [(str(d), name) for d, name in got.labels["fiscal_quarter"]] == [("2025-11-01", "FY2026-Q4"), ("2026-02-01", "FY2027-Q1"), ("2026-05-01", "FY2027-Q2")]
+    assert got.rows[1][0] == dt.date(2026, 2, 1) and "2026-02-01 FY2027-Q1" in got.text()
+    assert got.to_dict()["columns"][0]["labels"][1] == {"value": "2026-02-01", "label": "FY2027-Q1"}
+    raw["calendar"]["year_named"] = "start"
+    named = Engine(build(raw), con=con).run(request)
+    assert [name for _, name in named.labels["fiscal_quarter"]] == ["FY2025-Q4", "FY2026-Q1", "FY2026-Q2"] and named.rows == got.rows
+    for how in (None, "start", "end"):
+        assert PeriodLabels("fiscal_quarter", Calendar(fiscal_start=1, named=how)).label(dt.date(2026, 4, 1)) == "FY2026-Q2"
+
+
+def test_a_retail_period_is_named_as_the_nrf_names_it():
+    """The NRF's 2026 starts on 1 February 2026: weeks 0-3, 4-8, 9-12 are its months P01-P03, and P04 starts on 3 May (91 days later), its second week on 10 May. Its 2023
+    has 53 weeks: the last starts on 28 January 2024 and is the fifth of P12. A year ending in December 2025 nearest the end starts on 29 December 2025: it is 2026, not
+    the year of its first day."""
+    nrf = Calendar(retail=Retail())
+    def name(unit, day, cal=nrf):
+        return PeriodLabels(unit, cal).label(dt.date.fromisoformat(day))
+    assert [name("retail_week", d) for d in ("2026-02-01", "2026-05-03", "2026-05-10", "2024-01-28")] == ["2026 P01 W1", "2026 P04 W1", "2026 P04 W2", "2023 P12 W5"]
+    assert (name("retail_month", "2026-05-03"), name("retail_quarter", "2026-05-03"), name("retail_year", "2026-02-01")) == ("2026 P04", "2026 Q2", "2026")
+    assert name("retail_week", "2026-05-10", Calendar(retail=Retail(), named="end")) == "2027 P04 W2"
+    december = Retail(weeks=(4, 4, 5), year_end=12, week_start=0)
+    assert name("retail_year", "2025-12-29", Calendar(retail=december)) == name("retail_year", "2025-12-29", Calendar(retail=december, named="end")) == "2026"
+
+
+def test_a_filter_takes_the_label_of_a_period(con):
+    """`FY2027-Q1` is the rows of `2026-02-01`; a label of another shape is refused, naming how one is written."""
+    engine = Engine(build(_raw()), con=con)
+    def orders(**filters):
+        return engine.run({"measures": ["orders"], "filters": filters, "as_of": AS_OF}).rows
+    assert orders(fiscal_quarter="FY2027-Q1") == orders(fiscal_quarter="2026-02-01") == tuple(con.execute(
+        "SELECT count(*) FROM orders WHERE order_date BETWEEN DATE '2026-02-01' AND DATE '2026-04-30'").fetchall())
+    assert orders(retail_month={"between": ["2026 P01", "2026 P02"]}) == tuple(con.execute(
+        "SELECT count(*) FROM orders WHERE order_date BETWEEN DATE '2026-02-01' AND DATE '2026-04-04'").fetchall())
+    with pytest.raises(QueryError, match=r"its label \(FY2027-Q2\)"):
+        orders(fiscal_quarter="2026-Q1")
+
+
+def test_the_name_of_a_year_is_checked_at_load():
+    for calendar, why in (({"fiscal_year_start": "april", "year_named": "middle"}, "end .* or start"), ({"week_start": "sunday", "year_named": "end"}, "has neither")):
+        with pytest.raises(ModelError, match=why):
+            build({**_raw(), "calendar": calendar})
+
+
+def test_a_period_in_a_workbook_is_a_date_with_its_name(con, tmp_path):
+    """The cell stays the date, 1 February 2026, shown as 2026-02-01 FY2027-Q1 by its number format."""
+    Engine(build(_raw()), con=con).run({"measures": ["orders"], "by": ["fiscal_quarter"], "as_of": AS_OF}).to_xlsx(tmp_path / "answer.xlsx")
+    cell = read_xlsx(tmp_path / "answer.xlsx")["answer"][2][0]
+    assert cell[:2] == ((dt.date(2026, 2, 1) - dt.date(1899, 12, 30)).days, 'yyyy-mm-dd "FY2027-Q1"')
+
+
+NESTED = {"quarter_revenue": {"agg": "avg", "of": "revenue", "per": "fiscal_quarter"}, "month_buyers": {"agg": "avg", "of": "buyers", "per": "retail_month"},
+          "cohort_buyers": {"agg": "avg", "of": "buyers", "per": "cohort_fiscal_quarter"}, "best_week": {"agg": "max", "of": "orders", "per": "retail_week"}}
+
+
+def test_a_nested_measure_per_a_fiscal_or_retail_period(con):
+    """The average revenue of a fiscal quarter is over the three quarters with orders, 73,023.32, 843,032.04 and 11,085.74: 309,047.03 (per calendar quarter there
+    are two, and the average is another number); the buyers of a retail month are over the NRF's months, those of a cohort over the fiscal quarters of the first orders."""
+    engine = Engine(build({**_raw(), "measures": {**_raw()["measures"], **NESTED}}), con=con)
+    def ask(measure, *by):
+        return list(engine.run({"measures": [measure], "by": list(by), "as_of": AS_OF, "fill": False}).rows)
+    _same(ask("quarter_revenue"), con.execute(f"SELECT avg(r) FROM (SELECT sum(amount) r FROM orders GROUP BY {FQ.format('order_date')})").fetchall())
+    assert ask("quarter_revenue")[0][0] == pytest.approx(309047.0333333)
+    assert con.execute("SELECT avg(r) FROM (SELECT sum(amount) r FROM orders GROUP BY date_trunc('quarter', order_date))").fetchone()[0] != pytest.approx(309047.0333333)
+    _same(ask("month_buyers", "retail_quarter"), con.execute(f"""WITH {RETAIL} SELECT q, avg(n) FROM (SELECT rc.retail_quarter q, count(DISTINCT customer_id) n
+        FROM orders JOIN rc ON rc.day = order_date GROUP BY 1, rc.retail_month) GROUP BY 1 ORDER BY 1""").fetchall())
+    _same(ask("cohort_buyers"), con.execute(f"""SELECT avg(n) FROM (SELECT count(DISTINCT customer_id) n FROM orders JOIN customers USING (customer_id)
+        GROUP BY {FQ.format('first_order_date')})""").fetchall())
+
+
+def test_the_groups_of_a_shifted_retail_week_are_the_weeks_before_the_shift(con):
+    """`best_week@shift(-1, month)` in March is the busiest retail week of February's days: a shift by a month cuts weeks, so the groups are those of the rows' own dates;
+    by 7 days a week moves whole."""
+    engine = Engine(build({**_raw(), "measures": {**_raw()["measures"], **NESTED}}), con=con)
+    want = con.execute(f"""WITH {RETAIL} SELECT max(n) FROM (SELECT count(*) n FROM orders JOIN rc ON rc.day = order_date
+        WHERE order_date BETWEEN DATE '2026-02-01' AND DATE '2026-02-28' GROUP BY rc.retail_week)""").fetchall()
+    assert list(engine.run({"measures": ["best_week@shift(-1, month)"], "period": ["2026-03-01", "2026-03-31"], "as_of": AS_OF}).rows) == want
+    assert not splits("retail_week", Shift(-14, "day")) and not splits("fiscal_quarter", Shift(-1, "quarter"))
+    assert splits("retail_week", Shift(-3, "day")) and splits("fiscal_quarter", Shift(-1, "month")) and splits("retail_month", Shift(-1, "month"))
+
+
+def test_per_a_calendar_the_model_has_not_is_refused_with_its_key():
+    raw = _raw()
+    raw["calendar"] = {"week_start": "monday"}
+    for per, why in (("fiscal_quarter", "fiscal_year_start"), ("cohort_retail_month", "retail:")):
+        with pytest.raises(ModelError, match=why):
+            build({**raw, "measures": {**raw["measures"], "x": {"agg": "avg", "of": "orders", "per": per}}})
+    for grain, why in (("fiscal_year", "fiscal_year_start"), ("decade", "must be one of day, week")):
+        with pytest.raises(ModelError, match=why):
+            build({**raw, "rollups": {"r": {"measures": ["orders"], "grain": grain}}})
+
+
+@pytest.mark.parametrize(("grain", "made", "cut"), [("fiscal_quarter", "fiscal_year", "quarter"), ("retail_week", "retail_month", "week"), ("retail_month", "retail_year", "fiscal_quarter")])
+def test_a_rollup_of_a_fiscal_or_retail_grain(con, grain, made, cut):
+    """Its rows answer a period made of whole ones with the numbers of the orders; a period that cuts one (a calendar quarter, a week from Monday) is read from the orders.
+    Built as of 19 March, it is read for the whole periods before that day, with the orders of those after it."""
+    raw = {**_raw(), "rollups": {"by_period": {"measures": ["orders", "revenue"], "dimensions": ["channel"], "grain": grain}}}
+    model, plain = build(raw), build(_raw())
+    for day in (AS_OF, "2026-03-19"):
+        con.execute(f"CREATE OR REPLACE TEMP TABLE by_period AS {rollup_sql(model, 'by_period', day, {'orders': f'(SELECT * FROM orders WHERE order_date <= DATE {day!r})'})}")
+        for key, read in ((made, True), (grain, True), (cut, False)):
+            query = {"measures": ["orders", "revenue"], "by": [key, "channel"], "as_of": AS_OF}
+            compiled = compile_query(model, query, None, "duckdb", {"by_period": dt.date.fromisoformat(day)})
+            assert ("by_period AS r" in compiled.sql) is read, compiled.rollups
+            _same(con.execute(compiled.sql).fetchall(), con.execute(compile_query(plain, query).sql).fetchall())
+    con.execute("DROP TABLE by_period")

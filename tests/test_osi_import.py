@@ -4,12 +4,15 @@ a rule, never joined by one of its columns). The documents and data here are thi
 SQL written by hand against the raw tables."""
 from __future__ import annotations
 
+import copy
+import datetime as dt
+
 import duckdb
 import pytest
 import yaml
 
 from maratus import Engine, build
-from maratus.osi import from_osi
+from maratus.osi import from_osi, to_osi
 
 
 def _same(engine: Engine, con: duckdb.DuckDBPyConnection, request: dict, reference: str) -> None:
@@ -186,3 +189,46 @@ relationships:
     _same(engine, con, {"measures": ["revenue"]}, "SELECT sum(amount) FROM sales")
     assert any(n.code == "NO_LINK" for n in engine.compile(
         {"measures": ["revenue"], "by": ["title"], "as_of": "2026-12-31"}).notes)
+
+
+ORDERS = {"name": "m", "tables": {"orders": {"key": "order_id"}}, "facts": {"orders": {"date": "order_day", "dates": {"refunded": "refund_day"}}},
+          "dimensions": {"refund_day": {"table": "orders", "type": "date"}, "status": {"table": "orders"}},
+          "measures": {"revenue": {"fact": "orders", "agg": "sum", "expr": "amount"}}}
+MONTHS = {"measures": ["revenue"], "by": ["month"], "as_of": "2026-03-01"}
+
+
+def _orders():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE orders AS SELECT * FROM (VALUES (1, DATE '2026-01-10', DATE '2026-02-05', 10, 'back'), "
+                "(2, DATE '2026-02-10', NULL, 5, 'paid')) t(order_id, order_day, refund_day, amount, status)")
+    return con
+
+
+@pytest.mark.parametrize("dates", [{"refunded": "refund_day"}, {}])
+def test_a_dimension_of_dates_goes_out_as_a_time_field_and_comes_back(dates):
+    """`is_time: true` and `datatype: Date`; the fact's own date stays the first time field, by which the core's reader dates
+    the rows: 10 in January and 5 in February, not 10 in February by the refund's day."""
+    raw = copy.deepcopy(ORDERS)
+    raw["facts"]["orders"]["dates"] = dates
+    doc = to_osi(raw).document
+    fields = {f["name"]: f for f in doc["datasets"][0]["fields"]}
+    assert (fields["refund_day"]["datatype"], fields["refund_day"]["dimension"]) == ("Date", {"is_time": True})
+    assert "datatype" not in fields["status"] and fields["status"]["dimension"] == {"is_time": False}
+    back = from_osi(doc, extension=False)
+    assert back.model["dimensions"]["refund_day"] == {"table": "orders", "type": "date"} and back.model["dimensions"]["status"] == {"table": "orders"}
+    assert back.model["facts"]["orders"]["date"] == "order_day"
+    con = _orders()
+    engine = Engine(build(back.model))
+    assert con.execute(engine.compile(MONTHS).sql).fetchall() == [(dt.date(2026, 1, 1), 10), (dt.date(2026, 2, 1), 5)]
+    by_refund = {"measures": ["revenue"], "by": ["status"], "filters": {"refund_day": "2026-02-05"}, "as_of": "2026-03-01"}
+    assert con.execute(engine.compile(by_refund).sql).fetchall() == [("back", 10)]
+
+
+@pytest.mark.parametrize("date", ["order_day::date", None])
+def test_a_dimension_of_dates_dates_no_rows_where_the_facts_date_is_no_column(date):
+    """A date by SQL, or none: the format has no field to say it, and the refund's day must not stand for it."""
+    raw = copy.deepcopy(ORDERS)
+    raw["facts"]["orders"] = {"date": date, "dates": {"refunded": "refund_day"}} if date else {}
+    back = from_osi(to_osi(raw).document, extension=False)
+    assert "date" not in back.model["facts"]["orders"] and back.model["dimensions"]["refund_day"]["type"] == "date"
+    assert any("undated" in n for n in back.notes)

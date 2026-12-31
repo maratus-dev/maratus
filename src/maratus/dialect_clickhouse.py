@@ -166,6 +166,9 @@ class ClickHouse(DuckDB):
         # a time without a zone is a DateTime64 in UTC here (seconds_t): a date cast to a DateTime is the midnight of the server's zone
         return t.func("addMinutes", t.func(WALL, day), minutes)
 
+    def letters_t(self, x: Piece) -> exp.Expr:
+        return t.func("toString", x)
+
     def units(self, n: exp.Expr, unit: Unit | Short) -> exp.Expr:
         return exp.func(f"toInterval{unit.capitalize()}", n)
 

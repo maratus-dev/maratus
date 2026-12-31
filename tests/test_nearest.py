@@ -308,8 +308,34 @@ def test_every_alternative_answers_as_the_reference_does(dirty, dirty_backend, d
 
 
 def test_only_the_first_name_is_called_the_closest():
-    """new_custmers by channel: the closest name has no link to channel, so another is offered; it was called the closest too, and an assistant took it for the spelling."""
+    """new_custmers by channel: the closest name has no link to channel. Another name was called the closest too, and an assistant took it for the spelling."""
     with pytest.raises(QueryError) as e:
         Engine.from_file(MODEL).compile({"measures": ["new_custmers"], "by": ["channel"]})
     assert e.value.suggestion == "new_customers"
-    assert e.value.alternatives and all("a close name" in a.change and a.request["measures"] != ["new_customers"] for a in e.value.alternatives)
+    assert [a.request["measures"] == ["new_customers"] for a in e.value.alternatives] == ["the closest name" in a.change for a in e.value.alternatives] == [True, True, False]
+    assert "a close name" in e.value.alternatives[-1].change
+
+
+def test_a_misspelt_measure_without_a_link_to_the_breakdown(engine, check):
+    """`spnd` by country: the ads' spend has no link to the customers' country. Nothing was offered, and for `ad_spend` another measure alone, the spread of the orders. Offered now: spend
+    by the channel, which it reaches, each saying what is missing; and the other name after them."""
+    found = engine.nearest({"measures": ["spnd"], "by": ["country"]})
+    assert [(r.code, r.text) for r in found.refused] == [("UNKNOWN_MEASURE", "unknown measure 'spnd'; did you mean spend?")]
+    assert [(a.kind, a.request) for a in found.alternatives] == [("dimension", {"measures": ["spend"], "by": [d]}) for d in ("acq_channel", "acq_agency", "channel")]
+    assert all(a.change.startswith("spend instead of spnd: the closest name; spend: empty in every row of the breakdown: spend has no link to country; by ") for a in found.alternatives)
+    check(found.alternatives[2].request, "SELECT channel, sum(cost) FROM ad_spend JOIN campaigns USING (campaign_id) GROUP BY 1 ORDER BY 1")
+    asked = [{"measures": ["ad_spend"], "by": ["country"]}, {"measures": ["spnd"], "by": ["country"], "filters": {"country": ["DE"]}}, {"measures": ["revenue", "spnd"], "by": ["country"]},
+             {"metrics": ["spend"], "group_by": ["country"]}, {"measures": ["spend"], "by": ["contry"]}, {"measures": ["spend@padi"], "by": ["country"]}]
+    assert offered(engine, asked[0]) == [{"measures": ["spend"], "by": ["acq_channel"]}, {"measures": ["spend"], "by": ["acq_agency"]}, {"measures": ["order_spread"], "by": ["country"]}]
+    assert offered(engine, asked[1]) == [{"measures": ["spend"]}]                                  # neither alone: the breakdown and the filter
+    assert offered(engine, asked[2]) == [{"measures": ["revenue", "spend"], "by": ["acq_channel"]}, {"measures": ["revenue", "spend"], "by": ["acq_agency"]},
+                                         {"measures": ["revenue"], "by": ["country"]}]
+    assert [offered(engine, r)[0] for r in asked[3:]] == [{"measures": [m], "by": ["acq_channel"]} for m in ("spend", "spend", "spend@paid")]      # the key, the dimension, the modifier misspelt
+
+
+def test_a_misspelt_measure_no_cohort_of_the_request_has_lived(engine):
+    """The same of a life window: the cohorts old enough for it, not another measure."""
+    cohort = {"by": ["cohort_month"], "cohort": ["2026-03-01", "2026-03-31"], "as_of": "2026-03-15"}
+    right, wrong = engine.nearest({"measures": ["revenue@D30"], **cohort}), engine.nearest({"measures": ["revnue@D30"], **cohort})
+    assert [a.request for a in right.alternatives] == [a.request for a in wrong.alternatives][:2] and right.alternatives[0].kind == wrong.alternatives[0].kind == "cohorts"
+    assert "no cohort of the request's cohort has lived D30" in wrong.alternatives[0].change

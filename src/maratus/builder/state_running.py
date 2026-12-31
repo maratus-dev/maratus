@@ -2,6 +2,8 @@
 rows as events at their ends (states.py says when)."""
 from __future__ import annotations
 
+from functools import partial
+
 from sqlglot import exp
 
 from .. import sqltree as t
@@ -15,6 +17,7 @@ from ..savings import saves
 from ..sqltree import Piece
 from .core import _Core
 from .moments import _alias, _col
+from .state_floats import Held, blocks_t, fixed_t, held_as, rest_t
 
 
 class _Running(_Core):
@@ -121,6 +124,8 @@ class _Running(_Core):
         cols, read = self.read_by(insts, dims, columns)
         group = [*cols, *(f'"__d_{x}"' for x in read)]
         vals: list[tuple[str, exp.Expr]] = []                 # for each value: the rows with a value (__c), and the sum of the values (__v)
+        rest: list[tuple[str, exp.Expr]] = []                 # the values that are not added and taken away (__r)
+        sums: list[str] = []
         for n, expr, agg in self.slot(insts):
             if expr:
                 vals.append((f"__c{n}", t.case([(t.not_(t.is_null(t.paren(expr))), t.lit(1))], t.lit(0))))
@@ -128,7 +133,15 @@ class _Running(_Core):
                 vals.append((f"__c{n}", t.lit(1)))
             if agg == "sum":
                 assert expr is not None
-                vals.append((f"__v{n}", t.case([(t.not_(t.is_null(t.paren(expr))), t.paren(t.piece(expr)))], t.lit(0))))
+                sums.append(f"__v{n}")
+                kind = held_as(self.m, self.fact(i), expr)
+                value = partial(lambda e: t.paren(t.piece(e)), expr)
+                if kind == "exact":
+                    vals.append((f"__v{n}", t.case([(t.not_(t.is_null(t.paren(expr))), value())], t.lit(0))))
+                elif kind == "double":
+                    vals.append((f"__v{n}", fixed_t(value)))
+                if kind != "exact":        # what starts less ends would not give back: in blocks of days (state_floats.py)
+                    rest.append((f"__r{n}", value() if kind is None else rest_t(value)))
         names = [alias for alias, _ in vals]
         start0, _, eve0 = self.bounds_t(i)
 
@@ -147,17 +160,19 @@ class _Running(_Core):
         rows, ctes = self.state_rows(i), list[exp.CTE]()
         one: exp.Expr = t.lit(1)
         if self.spans_told(self.fact(i)):        # few spans, whatever the rows: the rows of each are counted once, and not one by one at its start and again at its end
-            whole = [t.duckdb_text(e) for e in (*g(), start(), eve(), *(e for _, e in vals))]         # a model's own expression is text sqlglot alone does not print
-            summed = [f"__x{n}" for n in range(len(vals))]
+            both = [*vals, *rest]
+            whole = [t.duckdb_text(e) for e in (*g(), start(), eve(), *(e for _, e in both))]         # a model's own expression is text sqlglot alone does not print
+            summed = [f"__x{n}" for n in range(len(both))]
             if (spans := self.span_ctes.get(key := (rows, *whole))) is None:
                 spans = self.span_ctes[key] = f"{rows}_spans{len(self.span_ctes)}"
                 body = t.select([*g(), t.alias(start(), "__s", quoted=False), t.alias(eve(), "__e", quoted=False), t.alias(t.agg("count"), "__n", quoted=False),
-                                 *(t.alias(t.agg("sum", t.fresh(e)), c, quoted=False) for (_, e), c in zip(vals, summed, strict=True))],
+                                 *(t.alias(t.agg("sum", t.fresh(e)), c, quoted=False) for (_, e), c in zip(both, summed, strict=True))],
                                 t.table(rows, "r"), group_by=[*(_col(c, "r") for c in group), start(), eve()])
                 ctes.append(t.cte(spans, body))
             rows, one = spans, t.col("__n", "r", quoted=False)
             start0, eve0 = t.col("__s", "r", quoted=False), t.col("__e", "r", quoted=False)
-            vals = [(alias, t.col(c, "r", quoted=False)) for (alias, _), c in zip(vals, summed, strict=True)]
+            read_: list[tuple[str, exp.Expr]] = [(alias, t.col(c, "r", quoted=False)) for (alias, _), c in zip(both, summed, strict=True)]
+            vals, rest = read_[:len(vals)], read_[len(vals):]
         starts = t.select([*g(), t.alias(start(), "__t", quoted=False), t.alias(one, "__n", quoted=False),
                            *(t.alias(t.fresh(expr), alias, quoted=False) for alias, expr in vals)],
                           t.table(rows, "r"), where=held())
@@ -176,6 +191,9 @@ class _Running(_Core):
         def at() -> exp.Expr:
             return self.read_day_t(i, t.col("s", "sg", quoted=False), t.col("e", "sg", quoted=False))
 
+        def day() -> exp.Expr:
+            return t.col("s" if self.on(i) == "opening" else "e", "sg", quoted=False)
+
         if group:
             distinct = t.select([_col(c, f"{name}_d") for c in group], t.table(f"{name}_d"), distinct=True)
             groups_from: exp.Expr = t.subquery(distinct, "x")
@@ -184,7 +202,7 @@ class _Running(_Core):
             groups_from, groups_joins = t.table(pieces, "sg"), []
         reads = t.select([*(_alias(_col(c, "x"), c) for c in group), t.alias(at(), "__t", quoted=False),
                           t.alias(t.lit(1), "__k", quoted=False),
-                          t.alias(t.col("s" if self.on(i) == "opening" else "e", "sg", quoted=False), "__date", quoted=False),
+                          t.alias(day(), "__date", quoted=False),
                           t.alias(t.lit(None), "__n", quoted=False), *(t.alias(t.lit(None), c, quoted=False) for c in names)],
                          groups_from, joins=groups_joins)
         changes = t.select([*(_col(c, f"{name}_d") for c in group), t.col("__t", quoted=False), t.alias(t.lit(0), "__k", quoted=False),
@@ -201,11 +219,27 @@ class _Running(_Core):
                       t.alias(upto(t.agg("sum", t.col("__n", "y", quoted=False))), "__n", quoted=False),
                       *(t.alias(upto(t.agg("sum", t.col(c, "y", quoted=False))), c, quoted=False) for c in names)]
         totals = t.select(total_cols, t.subquery(t.union_all([changes, reads]), "y"))
-        keep = [*(_alias(_col(c, "w"), c) for c in group), t.alias(t.cast(exp.Null(), "DATE"), "__anchor", quoted=False),
-                t.alias(t.lit(None), "__entity", quoted=False), t.alias(t.col("__date", "w", quoted=False), "__date", quoted=False),
-                *(_alias(_col(c, "w"), c) for c in names)]
         where = t.and_(t.compare(t.col("__k", "w", quoted=False), "=", t.lit(1)), t.compare(t.col("__n", "w", quoted=False), ">", t.lit(0)))
-        return [*ctes, daily, t.cte(name, t.select(keep, t.subquery(totals, "w"), where=where))]
+        plain = [t.alias(t.cast(exp.Null(), "DATE"), "__anchor", quoted=False), t.alias(t.lit(None), "__entity", quoted=False)]
+        if not rest:
+            keep = [*(_alias(_col(c, "w"), c) for c in group), *plain, t.alias(t.col("__date", "w", quoted=False), "__date", quoted=False), *(_alias(_col(c, "w"), c) for c in names)]
+            return [*ctes, daily, t.cte(name, t.select(keep, t.subquery(totals, "w"), where=where))]
+        blocks = blocks_t(d, Held(name, rows, group, start, eve, held, pieces, at, day), rest)
+        others = [c for c, _ in rest]
+        by = [*group, "__date"]
+        one_day = t.select([*(_alias(_col(c, "w"), c) for c in [*by, "__n", *names]), *(t.alias(t.lit(None), c, quoted=False) for c in others)], t.subquery(totals, "w"), where=where)
+        beside = t.select([*(_alias(_col(c, "h"), c) for c in by), *(t.alias(t.lit(None), c, quoted=False) for c in ["__n", *names]), *(_alias(_col(c, "h"), c) for c in others)],
+                          t.table(f"{name}_h", "h"))
+
+        def total(c: str) -> exp.Expr:
+            more = t.func("coalesce", t.agg("sum", _col(f"__r{c[3:]}", "z")), t.lit(0))
+            if f"__r{c[3:]}" not in others or c not in sums:
+                return t.agg("sum", _col(c, "z"))
+            return t.plus(t.cast(t.agg("sum", _col(c, "z")), "DOUBLE"), more) if c in names else more
+        keep = [*(_alias(_col(c, "z"), c) for c in group), *plain, _alias(_col("__date", "z"), "__date"),
+                *(t.alias(total(c), c, quoted=False) for c in dict.fromkeys([*names, *sums]))]
+        return [*ctes, daily, *blocks, t.cte(name, t.select(keep, t.subquery(t.union_all([one_day, beside]), "z"), group_by=[_col(c, "z") for c in by],
+                                                            having=t.compare(t.agg("sum", _col("__n", "z")), ">", t.lit(0))))]
 
     def spans_told(self, f: Fact) -> bool:
         """Whether a row of the fact starts and ends on days made of one and the same column (a snapshot taken as a state: `from: day`, `to: day + 7`): there are

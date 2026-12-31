@@ -338,7 +338,7 @@ class _StateRows(_Core):
         sql: Piece = t.select(keep, from0, where=cond, joins=joins)
         parts = self.parted(i)
         own_parts = on == "touching" and self.m.measures[i.measure].agg not in SAME      # cut by what this instance reads only
-        if parts:
+        if parts or any(self.stages_merged(x) for x in insts):
             sql, names = self.row_numbers_t(t.piece(sql)), [*names[:-1], "__rid", "__w"]
         cut = bool(self.stage_days(i) or any(self.m.dimensions[x].state for x in dims))
         if cut and any(self.longest_row(m) for m in insts):      # the longest a row holds is that of its parts put together

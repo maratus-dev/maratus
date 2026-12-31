@@ -68,29 +68,27 @@ MAX_AXIS = 10_000_000          # the largest whole number a filter on an axis ke
 
 def _on_axis(d: str, spec: Any) -> Allowed:
     """A filter on a key of an axis (`course_week: {between: [-3, 0]}`): whole numbers, as the key's values are; a list
-    is the values kept, as for any filter. No `starts_with` (a number) and no `every` (a row has one place on an axis)."""
+    is the values kept, as for any filter. No part of a text (a number) and no `every` (a row has one place on an axis)."""
     def whole(at: str, v: Any) -> None:
         if isinstance(v, bool) or not isinstance(v, int) or abs(v) > MAX_AXIS:
             raise QueryError(f"{at}: a key of an axis is a whole number of its units (-3: the third week before its date), not {v!r}")
     a = _allowed(d, spec, check=whole)
-    if a.prefix is not None or a.every:
-        raise QueryError(f"filters.{d}: a key of an axis is a whole number: in, not, between, gt, lt or empty, not "
-                         f"{'starts_with' if a.prefix is not None else 'every'}")
+    if odd := a.of_text:
+        raise QueryError(f"filters.{d}: a key of an axis is a whole number: in, not, between, gt, gte, lt, lte or empty, not {odd}")
     return a
 
 
 def _on_part(part: DatePart, spec: Any) -> Allowed:
     """A filter on a part of a date (`day_of_week: [6, 7]`): whole numbers of the part's range, as the key's values are
     (1 Monday .. 7 Sunday; 0 .. 23 for the hour): a value outside it is refused, not read as no rows (a Sunday written 0,
-    as other tools number it, would keep nothing). No `starts_with` and no `every` (a row has one date)."""
+    as other tools number it, would keep nothing). No part of a text and no `every` (a row has one date)."""
     lo, hi = PART_RANGE[part]
     def whole(at: str, v: Any) -> None:
         if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
             raise QueryError(f"{at}: {part} is a whole number from {lo} to {hi}{PART_WORDS.get(part, '')}, not {v!r}")
     a = _allowed(part, spec, check=whole)
-    if a.prefix is not None or a.every:
-        raise QueryError(f"filters.{part}: a part of a date is a whole number: in, not, between, gt, lt or empty, not "
-                         f"{'starts_with' if a.prefix is not None else 'every'}")
+    if odd := a.of_text:
+        raise QueryError(f"filters.{part}: a part of a date is a whole number: in, not, between, gt, gte, lt, lte or empty, not {odd}")
     return a
 
 
@@ -100,14 +98,14 @@ LIFECYCLE_VALUES = ("new", "returning", "resurrecting", "dormant")
 
 def _on_lifecycle(d: str, spec: Any) -> Allowed:
     """A filter on a lifecycle key (`lifecycle_month: {in: ["returning", "dormant"]}`): one of the four values of the key,
-    as a list, `in`, `not` or `empty`; no `between`, `gt`, `lt`, `starts_with` or `every` (a row has one). A filter that
+    as a list, `in`, `not` or `empty`; no bound, part of a text or `every` (a row has one). A filter that
     lets `dormant` through asks for the rows of the entities dormant in a period (SEMANTICS section 5: they need the
     period's date key next to the lifecycle key in `by`)."""
     def word(at: str, v: Any) -> None:
         if not isinstance(v, str) or v not in LIFECYCLE_VALUES:
             raise QueryError(f"{at}: {d} is one of {', '.join(LIFECYCLE_VALUES)}, not {v!r}")
     a = _allowed(d, spec, check=word)
-    if a.ranged or a.prefix is not None or a.every:
+    if a.ranged or a.of_text:
         raise QueryError(f"filters.{d}: a lifecycle key is one of {', '.join(LIFECYCLE_VALUES)}: in, not or empty, not "
-                         f"{'starts_with' if a.prefix is not None else 'every' if a.every else 'between, gt or lt'}")
+                         f"{a.of_text or 'between, gt, gte, lt or lte'}")
     return a
