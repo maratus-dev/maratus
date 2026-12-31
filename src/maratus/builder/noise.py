@@ -24,6 +24,7 @@ from ..resolve import Inst
 from ..slopes import Rough, slope, taken
 from ..sqltree import Piece
 from .core import _Core
+from .guests import GUEST
 from .noise_few import Stood, bare_t, count, few_alone_t, held_t, marked_units, small_t, third, thirds
 from .noise_kinds import (
     HAS,
@@ -78,12 +79,13 @@ class _Noise(_Core):
         return self.whynot.get(i) or why_none(self.m, i)
 
     def noise_reading_t(self, p: str, src: Source, own: list[str], members: list[Inst], insts: dict[Inst, str],
-                        aggs: dict[Inst, str] | None = None, marked: str | None = None) -> tuple[Reading, exp.CTE] | None:
+                        aggs: dict[Inst, str] | None = None, marked: str | None = None, guests: bool = False) -> tuple[Reading, exp.CTE] | None:
         """A part's rows per (keys, entity), each member's components there, as (the reading, its CTE); a row without an
         entity is a unit of its own (its values as they are). None when no member has components. A nested member
         (`per` entity) has one row per entity, its value: aggregated by the nested measure's aggregate. `aggs`: a member's
         aggregate over its rows where it is not the measure's own (a capped count: the sum of its rows' factors). Where the units are counted (noise_small.py),
-        each member's mark: 1 for a unit of whose rows a value goes into the member's groups (`marked`: the source's column of it)."""
+        each member's mark: 1 for a unit of whose rows a value goes into the member's groups (`marked`: the source's column of it). Where rows without an entity are
+        named (guests.py) every unit is a text, and the source's rows have their names with `guests`."""
         comps: list[tuple[str, exp.Expr, exp.Expr]] = []        # (column, per entity, per row without an entity)
         marks: list[tuple[str, exp.Expr]] = []
         for i in members:
@@ -126,6 +128,7 @@ class _Noise(_Core):
         def rows() -> exp.Subquery:
             picked: list[Piece] = [t.alias(t.col(k, "r", quoted=False), k, quoted=False) for k in own]
             picked.append(t.alias(t.col("__entity", "r", quoted=False), "__entity", quoted=False))
+            picked += [t.alias(t.col(GUEST, "r", quoted=False), GUEST, quoted=False)] if guests else []
             picked += [t.alias(t.col(f"v{insts[i]}", "r"), f"v{insts[i]}") for i in members]
             picked += [t.alias(t.col(m, "r"), m) for m in [*([marked] if marked else []), *(f"h{insts[i]}" for i in members if self.alone_counted and other_values(self.m, i))]]
             return t.subquery(src.select(picked), "e")
@@ -133,12 +136,16 @@ class _Noise(_Core):
         def key_cols(table: str) -> list[Piece]:
             return [t.col(k, table, quoted=False) for k in own]
 
+        def unit(column: str) -> exp.Expr:
+            """The unit's name: a key of its own type, or a text beside the rows named."""
+            found = t.col(column, "e", quoted=False) if column == "__entity" or guests else t.lit(None)
+            return t.cast(found, "VARCHAR") if self.guests else found
         grouped_cols: list[Piece] = [t.alias(t.col(k, "e", quoted=False), k, quoted=False) for k in own]
-        grouped_cols.append(t.alias(t.col("__entity", "e", quoted=False), "__entity", quoted=False))
+        grouped_cols.append(t.alias(unit("__entity"), "__entity", quoted=False))
         grouped_cols += [t.alias(t.cast(t.fresh(g), "DOUBLE"), c) for c, g, _ in comps]
         grouped_cols += [t.alias(t.agg("max", t.fresh(x)), c) for c, x in marks]
         single_cols: list[Piece] = [t.alias(t.col(k, "e", quoted=False), k, quoted=False) for k in own]
-        single_cols.append(t.alias(t.col("__entity", "e", quoted=False), "__entity", quoted=False))
+        single_cols.append(t.alias(unit(GUEST if self.guests else "__entity"), "__entity", quoted=False))
         single_cols += [t.alias(t.cast(t.fresh(r), "DOUBLE"), c) for c, _, r in comps]
         single_cols += [t.alias(t.fresh(x), c) for c, x in marks]
         grouped = t.select(grouped_cols, rows(), where=t.not_(t.is_null(t.col("__entity", "e", quoted=False))),

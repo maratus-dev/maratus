@@ -147,7 +147,7 @@ def test_per_a_step_of_life_is_checked_when_the_model_is_loaded():
         with pytest.raises(ModelError, match=why):
             engine_with({"event_revenue": {"fact": "orders", "agg": "sum", "expr": "amount", "life": False},
                          "x": {"agg": "avg", "of": of, "per": "life_week"}})
-    with pytest.raises(ModelError, match="per life_year: not entity, a dimension, a calendar grain .* or a step of life .*life_fortnight"):
+    with pytest.raises(ModelError, match="per life_year: not entity, a dimension, a calendar period .* or a step of life .*life_fortnight"):
         engine_with({"x": {"agg": "avg", "of": "revenue", "per": "life_year"}})
     assert "max over every step of life life_week with rows of revenue, counted per step of life life_week" in engine_with(LIFE).explain("best_week")
 

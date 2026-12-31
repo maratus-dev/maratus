@@ -108,6 +108,8 @@ Only on an answer that reads the fact or joins the table:
   problem too. Not a note on every answer: the note `ALLOCATED` says that an answer used weights for a sum or count, and
   `WHOLE_ROWS` that it read a non-additive measure whole over a filtered weighted dimension.
 - `SUM_REPEATED`: a sum over a value that is one per key of several rows, the freight of an order on each of its lines ([repeated-sums.md](repeated-sums.md)).
+- `ROWS_UNORDERED`: rows at one moment with another of their key that nothing orders, of a fact whose `row_number`, `previous`, `next`, `counters` or `until_next` the
+  statement reads (`unordered.py`, the count of `check`): one GROUP BY of the key, the moment and the `ties` per order (0.5). Not counted within the budget, and no `ties`: `PROFILE_NOT_CHECKED` says so.
 - `PROFILE_NOT_CHECKED`: a fact the answer reads was not read by the profile, where the three notes above would speak.
 - `FILTER_MATCHED_NOTHING`: a filter value not among the dimension's values in the profile, with the spelling the list
   has when case or spaces differ. The statement then looks for nothing of a dimension whose probe would read every row

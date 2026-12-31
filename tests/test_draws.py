@@ -21,8 +21,8 @@ from maratus.errors import QueryError
 N, SEEDS = 60, (1, 2, 3)                   # one long draw returns to the same few shapes; three short ones differ
 # `requests` and `clock` are asked for the most kinds, and three runs were a lottery: a name added to what is drawn gives other requests, and with two nested measures more
 # (23 Dec 2026) 5 of 136 had a shift, 1 answered, where the commit before had 14 and 12. Thirty short runs: 22 answered at the least over ten sets of seeds;
-# of `clock`, 20 with a scope where three runs gave 4
-DRAWS = dict.fromkeys(("requests", "clock", "define", "calculations"), (10, tuple(range(1, 31))))
+# of `clock`, 20 with a scope where three runs gave 4; of `triangles`, 17 with `projected` at the least over five sets where three runs gave 4 (31 Dec 2026)
+DRAWS = dict.fromkeys(("requests", "clock", "triangles", "define", "calculations"), (10, tuple(range(1, 31))))
 # strategy: (its requests, the model, the least share of them answered, what must be answered at least so many times)
 STRATEGIES = {
     "requests": (drawn.requests, drawn.DIFF_MODEL, 0.6, {"period": 20, "cohort": 10, "filters": 10, "or, and": 5, "sample": 5, "timezone": 5, "totals": 5, "having": 5, "subtotals": 3,

@@ -126,6 +126,10 @@ def _known(node: exp.Expr, b: _Builder, i: Inst) -> exp.Expr:
     last = b.known_of_t(i)
     there = [_by(j, read_key(j), last) for j in [*b.cohort_keys(i), *b.clock_keys(i)]] if past else []
     there += [_by(j, _shown_day(b, i, j), last) for j in b.own_keys(i)] if past else []
+    for x, start in b.told_together() if past else []:          # by year and month_of_year: the month the two tell
+        if x.of <= set(b.kept(i)) and x.key.kind == "date":
+            moved = start if ahead is None or not x.of & set(moved_keys) else d.shift_t(start, ahead.n, ahead.unit)
+            there.append(t.paren(t.or_(t.is_null(t.fresh(start)), t.compare(d.trunc_t(ahead.unit, moved) if ahead and ahead.whole else moved, "<=", last))))
     there += [_marked_from(d, day, mark) for day in starts for mark in b.marks_of_t(i)]
     return shown_on(there, node) if there else node
 
@@ -212,7 +216,8 @@ def _too_young(b: _Builder, i: Inst) -> bool:
 def _no_day_before(node: exp.Expr, b: _Builder, insts: dict[Inst, str]) -> exp.Expr:
     """A measure shifted by months, quarters or years is empty on a day with no day before it: shifted back a month,
     30 March has no 30 February (as Power BI's DATEADD gives a blank there). The rows of 29-31 January still count on
-    28 February, so the days of a month add up to the month before. A window has a value there: its other days."""
+    28 February, so the days of a month add up to the month before. A window has a value there: its other days. The day that two keys tell
+    together (month and day_of_month) is a day of the row too."""
     if not isinstance(node, exp.Column) or node.table:
         return node
     i = next((i for i, alias in insts.items() if alias == node.name), None)
@@ -220,8 +225,9 @@ def _no_day_before(node: exp.Expr, b: _Builder, insts: dict[Inst, str]) -> exp.E
         return node
     n, unit = i.shift.n, i.shift.unit
     days = [j for j in b.kept(i) if b.by[j].kind == "date" and b.by[j].grain == "day" or b.by[j].kind == "clock"]     # a cohort_ key reads the row's own cohort: not moved
-    if not days:
+    read: list[tuple[exp.Expr, exp.Expr]] = [(_k(j), b.key_day_t(j, _k(j))) for j in days]
+    read += [(day, day) for x, day in b.told_together() if x.key.grain == "day" and x.key.kind == "date" and x.of <= set(b.kept(i))]
+    if not read:
         return node
     d = b.d
-    back = {j: d.shift_t(d.shift_t(b.key_day_t(j, _k(j)), n, unit), -n, unit) for j in days}
-    return shown_on([t.paren(t.or_(t.is_null(_k(j)), t.compare(back[j], "=", b.key_day_t(j, _k(j))))) for j in days], node)
+    return shown_on([t.paren(t.or_(t.is_null(t.fresh(k)), t.compare(d.shift_t(d.shift_t(t.fresh(day), n, unit), -n, unit), "=", t.fresh(day)))) for k, day in read], node)

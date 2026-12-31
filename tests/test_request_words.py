@@ -30,6 +30,63 @@ def test_strict_comparisons_and_a_prefix_in_filters(check, con):
               LEFT JOIN customers cu USING (customer_id) WHERE v.n < 2 AND (cu.country LIKE 'D%' OR cu.country LIKE 'U%') GROUP BY 1 ORDER BY 1 NULLS LAST""")
 
 
+TICKETS = """
+name: tickets
+tables: {people: {key: id}}
+entity: {table: people, key: id, anchor: joined}
+facts: {tickets: {table: tickets, date: d, entity: person}}
+dimensions: {subject: {table: tickets}, urgency: {table: tickets}}
+measures: {tickets: {fact: tickets, agg: count}, hours: {fact: tickets, agg: sum, expr: h}}
+modifiers:
+  refunds: {filters: {subject: {contains: refund, case_sensitive: false}}}
+"""
+# a ticket's hours are a power of two: a sum says which rows it is of
+SUBJECTS = [("Refund please", 1, 1), ("no refund yet", 2, 2), ("REFUND", 3, 4), ("100% off", 3, 8), ("100 off", 4, 16), ("a_b", 4, 32), ("aXb", 5, 64), (None, 5, 128)]
+
+
+@pytest.fixture
+def hours(con, backend):
+    """The engine's `hours` under a filter: the sum of the rows it kept."""
+    con.execute("CREATE OR REPLACE TABLE rw_people AS SELECT 1 AS id, DATE '2026-01-01' AS joined")
+    con.execute("CREATE OR REPLACE TABLE rw_tickets (person INTEGER, d DATE, subject VARCHAR, urgency INTEGER, h INTEGER)")
+    con.executemany("INSERT INTO rw_tickets VALUES (1, DATE '2026-01-05', ?, ?, ?)", SUBJECTS)
+    tables = backend.load(["people", "tickets"], prefix="rw_") or {"people": "rw_people", "tickets": "rw_tickets"}
+    engine = Engine(build(yaml.safe_load(TICKETS)), tables, dialect=backend.name)
+
+    def of(measure: str = "hours", **filters: object) -> int:
+        return int(backend.query(engine.compile({"measures": [measure], "filters": filters, "as_of": "2026-01-31"}).sql)[0][0] or 0)
+    return of
+
+
+@pytest.mark.parametrize("spec, want", [
+    ({"contains": "refund"}, 2),                                            # as written: neither "Refund please" nor "REFUND"
+    ({"contains": "refund", "case_sensitive": False}, 1 + 2 + 4),
+    ({"starts_with": "refund", "case_sensitive": False}, 1 + 4),
+    ({"starts_with": "refund"}, 0),
+    ({"ends_with": "off"}, 8 + 16), ({"ends_with": ["FUND", "b"]}, 4 + 32 + 64),
+    ({"ends_with": "OFF", "case_sensitive": False}, 8 + 16),
+    ({"contains": "%"}, 8), ({"contains": "0% o"}, 8), ({"contains": "a_b"}, 32), ({"ends_with": "_b"}, 32), ({"contains": "A_B", "case_sensitive": False}, 32),   # letters, not wildcards
+    ({"in": ["refund", "A_b"], "case_sensitive": False}, 4 + 32),
+    ({"not": ["refund"], "case_sensitive": False}, 255 - 4),                # the row without a subject passes `not`, as it does without the word
+    ({"not": ["refund"], "case_sensitive": False, "empty": False}, 127 - 4),
+    ({"not": ["REFUND"], "contains": "refund", "case_sensitive": False}, 1 + 2),
+    ({"in": ["REFUND"], "case_sensitive": True}, 4),
+])
+def test_the_parts_of_a_text_and_its_case(hours, spec, want):
+    assert hours(subject=spec) == want
+    assert hours(**{"or": [{"subject": spec}, {"urgency": 99}]}) == want
+
+
+def test_the_ends_that_are_taken_in(hours):
+    """Urgency 3 holds 4 + 8 hours: `gte` and `lte` take them in, `gt` and `lt` do not."""
+    assert hours(urgency={"gte": 3}) == 255 - 3 and hours(urgency={"gt": 3}) == 255 - 15
+    assert hours(urgency={"lte": 3}) == 15 and hours(urgency={"lt": 3}) == 3
+    assert hours(urgency={"gte": 3, "lte": 3}) == 12 and hours(urgency={"gte": 2, "lt": 4}) == 2 + 12
+    assert hours(day_of_month={"gte": 5}) == 255 and hours(day_of_month={"gte": 6}) == 0
+    assert hours(month={"lte": "2026-01"}) == 255 and hours(month={"lte": "2025-12"}) == 0
+    assert hours("hours@refunds") == 7
+
+
 def test_strict_comparisons_and_a_prefix_under_or_and_in_having(check, con):
     """Under `or` they join the other conditions with OR; in `having` `gt` is strict on a measure's value: the country
     with exactly that many orders is left out."""
@@ -60,6 +117,15 @@ def test_a_modifier_filters_with_the_same_words(con, backend):
     ("filters", {"country": {"starts_with": "D", "empty": True}}, "empty: true leaves no value"),
     ("having", {"orders": {"starts_with": "1"}}, "starts_with is for a dimension's text"),
     ("having", {"orders": {"gt": "a"}}, "compared with a number"),
+    ("having", {"orders": {"contains": "1"}}, "contains is for a dimension's text"),
+    ("filters", {"country": {"contains": ["D", ""]}}, "contains expects a non-empty text"),
+    ("filters", {"visit_orders": {"gte": 2, "between": [1, 3]}}, "gte is an end of `between`"),
+    ("filters", {"visit_orders": {"gte": 3, "lte": 2}}, "the low end 3 is above the high end 2"),
+    ("filters", {"visit_orders": {"gt": None}}, "gt expects one value"),
+    ("filters", {"visit_orders": {"lte": None}}, "lte expects one value"),
+    ("filters", {"visit_orders": {"in": [1], "case_sensitive": False}}, "case_sensitive: false is for texts"),
+    ("filters", {"country": {"case_sensitive": False, "empty": False}}, "says how texts are compared"),
+    ("filters", {"month": {"contains": "2026"}}, "a period of a date: .* not contains"),
 ])
 def test_the_filter_words_refuse_what_they_cannot_mean(engine, key, spec, message):
     with pytest.raises(QueryError, match=message):

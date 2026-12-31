@@ -145,7 +145,7 @@ def test_rows_of_an_entity_its_table_lacks_are_told_of_where_a_value_per_entity_
     def ran(**request: Any) -> tuple[Any, list[str]]:
         r = engine.run({"measures": ["lines"], "as_of": "2026-01-31", **request})
         return r.rows, [str(n) for n in r.notes if n.code == "ROWS_WITHOUT_ENTITY"]
-    want = "att: 2 rows have a school that schools does not hold (by the data profile): they have no {}: a filter or a condition on it leaves them out, a breakdown has them in its empty group"
+    want = "att: 2 rows have a school that schools does not hold (by the data profile, over the whole history): they have no {}: a filter or a condition on it leaves them out, a breakdown has them in its empty group"
     above = {"gt": 0}
     assert ran(filters={"n_days": above}) == (((1,),), [want.format("n_days")])
     assert ran(filters={"or": [{"n_days": above}, {"n_days": {"lt": 0}}]}) == (((1,),), [want.format("n_days")])

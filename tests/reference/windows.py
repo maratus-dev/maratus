@@ -77,13 +77,11 @@ class Windows:
         if self.life_keys(i) or any(k in GRAINS and not whole_units(unit, k) for k in self.by):      # every key of the request
             raise Refused("whole periods by a key that is not made of them, or by a step of life")
 
-    def in_window(self, i: Inst, k: tuple) -> list[tuple[dict, Any]] | None:
-        """The instance's rows on the days of the window of the answer row k (its other keys equal): over a life window,
-        rows whose cohort date is in it. None: the row starts after the last day read (the end of `period`, as_of, the
-        last cohort day old enough for the life window), nothing is known there."""
+    def window_of(self, i: Inst, k: tuple) -> tuple[dt.date | None, dt.date, bool] | None:
+        """The first (None: no limit) and the last day of the window of the answer row k, and whether they are the rows' own days, before a shift moves
+        them; None as in_window()."""
         kept = self.kept(i)               # among the groups of a nested measure, the periods of the answer's rows only
         cal = [j for j in kept if self.by[j] in GRAINS and (self.frame is None or j in self.frame[1])]
-        other = [p for p, j in enumerate(kept) if j not in cal]           # positions in the instance's own key
         back = day_reached(i.life) if i.life else 0
         cap = min(self.span(i)[1], self.as_of) if self.span(i) else self.as_of
         cap = self.known_under(("inst", i), min(cap, self.as_of - dt.timedelta(days=back)), back)    # by its fact's last day of data too
@@ -94,7 +92,7 @@ class Windows:
         if any(s is not None and s > cap for s in starts) or (self.span(i) and self.period[0] > cap):
             return None
         if any(s is None for s in starts):                             # a row without a date has no window
-            return []
+            return dt.date.max, dt.date.min, False
         end = min([cap] + [last_day(self.by[j], k[j]) for j in cal])
         kind = i.window[0]
         if kind == "last":
@@ -103,7 +101,6 @@ class Windows:
                 start = max(start, moved(end + dt.timedelta(days=1), -i.window[1], i.window[2]))
         else:
             start = trunc(i.window[1], end) if i.window[1] else None
-        on = lambda r: self.cohort_date(i, r) if i.life else r["date"]
         if i.shift and i.shift[1] not in FIXED and not self.state(i):   # the window of the day the shift reads, over the rows' own dates
             # (a state's rows are not moved: its days are read shifted, its rows dated by the day of the answer)
             n, unit = i.shift
@@ -116,7 +113,25 @@ class Windows:
                 start = max(starts)
             else:
                 start = trunc(i.window[1], end) if i.window[1] else None
+            return start, end, True
+        return start, end, False
+
+    def in_window(self, i: Inst, k: tuple) -> list[tuple[dict, Any]] | None:
+        """The instance's rows on the days of the window of the answer row k (its other keys equal): over a life window,
+        rows whose cohort date is in it. None: the row starts after the last day read (the end of `period`, as_of, the
+        last cohort day old enough for the life window), nothing is known there."""
+        if (window := self.window_of(i, k)) is None:
+            return None
+        start, end, own = window
+        if start is not None and start > end:         # the row without a date: no rows are looked up for it, or they would be kept by a day that is not the window's
+            return []
+        kept = self.kept(i)
+        cal = [j for j in kept if self.by[j] in GRAINS and (self.frame is None or j in self.frame[1])]
+        other = [p for p, j in enumerate(kept) if j not in cal]           # positions in the instance's own key
+        if own:
             on = (lambda r: self.cohort_date(i, {"date": r["date0"], "anchor": r["anchor0"]})) if i.life else (lambda r: r["date0"])
+        else:
+            on = lambda r: self.cohort_date(i, r) if i.life else r["date"]
         mine = tuple(k[j] for j in kept if j not in cal)
         if self.state(i) and self.m.measures[i.measure].on == "closing":     # ranking a trim: a state read on one day is read on the
             start = end                                                   # window's last day, never added up over its days

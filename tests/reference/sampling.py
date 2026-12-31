@@ -159,7 +159,7 @@ class Sampling:
             return None
         rows, agg = self.trimmed(i)
         if self.merging is not None and not self.beside_merge(node):        # the row of the merged small groups: each entity's total over them
-            rows = self.merged_rows(i, rows) if len(self.kept(i)) == len(self.by) else []       # by some of its keys: empty there
+            rows = self.merged_rows(i, rows) if self.makes_rows(i) else []       # empty there (by some of the keys, under @ignore), as `values` has it: no entity
         per: dict[tuple, dict] = {}
         for k, r, v in rows:
             per.setdefault(k, {}).setdefault(r["entity"], []).append(v)

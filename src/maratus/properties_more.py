@@ -332,8 +332,8 @@ def _all_levels(model: Model, ref: str) -> bool:
 
 def _passes(a: Allowed, v: Any) -> bool:
     """A filter (of `having`, of a dimension) on one value, as its SQL holds it: `in` needs the value among them, `not`
-    lets an empty value through, `between` is closed, `gt` and `lt` strict, `starts_with` a text starting with one of
-    them, `empty` an empty value or any value. A date compared with a text: the text read as a date."""
+    lets an empty value through, `between` is closed, `gt` and `lt` strict, the parts of a text by their
+    letters (allowed.TextMatch), `empty` an empty value or any value. A date compared with a text: the text read as a date."""
     v = _plain(v)
 
     def same(x: Any) -> Any:
@@ -348,7 +348,7 @@ def _passes(a: Allowed, v: Any) -> bool:
             return False
     if (a.above is not None and (v is None or not v > same(a.above))) or (a.below is not None and (v is None or not v < same(a.below))):
         return False
-    if a.prefix is not None and (v is None or not any(str(v).startswith(t) for t in a.prefix)):
+    if not all(m.holds(v) for m in a.texts):
         return False
     return a.empty is None or (v is None) == a.empty
 

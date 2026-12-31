@@ -51,7 +51,7 @@ def _passes(a: Allowed, v: Any) -> bool:
     database's to read: the value stays."""
     if a.empty or (a.one_of is not None and v not in a.one_of) or (a.none_of is not None and v in a.none_of):
         return False
-    if a.prefix is not None and not str(v).startswith(a.prefix):
+    if not all(m.holds(v) for m in a.texts):
         return False
     lo, hi = a.between or (None, None)
     alike = [x for x in (lo, hi, a.above, a.below) if x is not None and isinstance(x, str) == isinstance(v, str)]

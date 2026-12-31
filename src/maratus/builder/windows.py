@@ -50,13 +50,12 @@ class _Windows(_Core):
             return start
         return t.func("greatest", start, d.shift_t(d.shift_t(t.fresh(end), 1, "day"), -n, unit))
 
-    def window_frame(self, i: Inst) -> tuple[list[int], list[tuple[int, exp.Expr]], exp.Expr, exp.Expr]:
-        """(positions of the calendar keys, the other keys, the condition that puts a row r in the window of an answer row
-        w, the date of r it reads): over a life window the cohort date, as `period` picks cohort days for it."""
+    def window_days(self, i: Inst) -> tuple[exp.Expr | None, exp.Expr, bool]:
+        """The first (None: no limit) and the last day of the window of an answer row w, and whether they are the rows' own days: by months, a shift
+        reads the window back on the dates the rows have before it moves them."""
         d = self.d
         kind, n, unit = i.window or ("", None, None)
         cal = self.window_ends(i)
-        other = [(j, e) for j, e in self.keys_t(i) if j not in cal]
         cap = self.last_read_t(i, self.window_cap(i))   # by the fact's own last day of data too
 
         def cap_t() -> exp.Expr:
@@ -74,11 +73,24 @@ class _Windows(_Core):
             if self.later(i):      # moved forward, not after the last day known (28 February a month ahead is not 31 March on the 30th)
                 end = t.func("least", end, self.own_last_t(i))
         if unit is None:
-            start: Piece | None = None
+            start: exp.Expr | None = None
         elif kind == "last":
             start = self.last_start_t(t.fresh(end), int(n or 0), unit)
         else:
             start = d.trunc_t(unit, t.fresh(end))
+        return start, end, read is not None
+
+    def window_frame(self, i: Inst) -> tuple[list[int], list[tuple[int, exp.Expr]], exp.Expr, exp.Expr]:
+        """(positions of the calendar keys, the other keys, the condition that puts a row r in the window of an answer row
+        w, the date of r it reads): over a life window the cohort date, as `period` picks cohort days for it."""
+        d = self.d
+        cal = self.window_ends(i)
+        other = [(j, e) for j, e in self.keys_t(i) if j not in cal]
+        cap = self.last_read_t(i, self.window_cap(i))
+
+        def cap_t() -> exp.Expr:
+            return t.fresh(cap)
+        start, end, read = self.window_days(i)
         if self.state(i) and self.on(i) == "closing":      # a state read on one day ranks a trim on the window's last day: never
             cond = t.compare(t.col("__t", "r", quoted=False), "=", end)     # added up over its days (the closing balance of DAX's DATESYTD)
         else:

@@ -243,7 +243,7 @@ def with_zones(model: Model) -> Model:
             if form is not None:
                 by_clocks[table, written] = form
         return in_zone(text, of(table), zone, (table,)).replace(CHOSEN, "")
-    read = rewritten(model, sql)
+    read = _ordered(model, rewritten(model, sql), clocks, zone)
     facts = {n: replace(f, zone=zone, zoned=of(f.table), own=model.zones_in(f.table),
                          end_instant=end if (end := model.facts[n].end) in of(f.table) and f.until == "to" else None,
                          moments=_dated(model.facts[n], clocks.get(f.table), sql)) if of(f.table) or model.zones_in(f.table) else f for n, f in read.facts.items()}
@@ -258,6 +258,31 @@ def with_zones(model: Model) -> Model:
              if x and not IDENT.fullmatch(x) and c.is_moment(x) and any(z.column in columns_in(x) for z in c.own)}
     return replace(read, by_clocks=_named(model, by_clocks) | dated, clock_values=values, facts=facts, entity=ent and replace(ent, zone=zone, zoned=of(ent.table)), groups={n: with_kept(g, model.groups[n], of(n)) for n, g in read.groups.items()}, unions={
         n: with_instants(u, model.unions[n], of(n)) for n, u in read.unions.items()})
+
+
+def _ordered(written: Model, read: Model, clocks: Mapping[str, Clocks], zone: str) -> Model:
+    """The model `read` with every key that orders rows (the `ties` of a fact and of a first or last value, the `order` of a table of groups, the `version` of a record) that is a moment by
+    its form in the order of the instants, as a fact's `date` and `time` are: the clock on the wall shows an hour twice. Any other key reads the clock."""
+    if zone == UTC and not written.row_zones:
+        return read
+
+    def by_instants(keys: tuple[tuple[str, bool], ...], was: tuple[tuple[str, bool], ...], table: str) -> tuple[tuple[str, bool], ...]:
+        c = clocks.get(table)
+        return keys if c is None else tuple((_instant(x, c), down) if c.is_moment(x) else now for now, (x, down) in zip(keys, was, strict=True))
+
+    def fact(f: Fact, was: Fact) -> Fact:
+        if f.versions is not None and was.versions is not None and not written.zones_in(f.table):      # on a clock of its own a version is told by its column
+            keys = by_instants(tuple((x, False) for x in f.versions.version), tuple((x, False) for x in was.versions.version), f.table)
+            f = replace(f, versions=replace(f.versions, version=tuple(x for x, _ in keys)))
+        return replace(f, ties=by_instants(f.ties, was.ties, f.table)) if f.ties else f
+    return replace(read, facts={n: fact(f, written.facts[n]) for n, f in read.facts.items()},
+                   dimensions={n: replace(d, ties=by_instants(d.ties, written.dimensions[n].ties, read.facts[str(d.take_fact)].table)) if d.ties else d for n, d in read.dimensions.items()},
+                   groups={n: replace(g, order=by_instants(g.order, written.groups[n].order, read.facts[g.of].table)) if g.order else g for n, g in read.groups.items()})
+
+
+def _instant(text: str, c: Clocks) -> str:
+    """SQL that is a moment, as something that orders as the instants do: a column of them as the table holds it, else the clock of UTC."""
+    return text if text in c.zoned else in_zone(c.instant_of(text), c.zoned, c.zone, (c.table,)).replace(CHOSEN, "")
 
 
 def _clocks(model: Model, zone: str) -> dict[str, Clocks]:

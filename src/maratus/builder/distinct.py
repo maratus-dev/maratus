@@ -12,6 +12,7 @@ from .. import sqltree as t
 from ..resolve import Inst
 from ..sqltree import Piece
 from .core import _Core
+from .guests import GUEST
 from .noise_kinds import other_values
 from .sql import Source
 
@@ -23,7 +24,7 @@ def _c(n: str, table: str = "r") -> exp.Column:
 class _Distinct(_Core):
     """The rows a distinct count of other values is read from, for its units."""
 
-    def alone_t(self, src: Source, own: list[str], members: list[Inst], insts: dict[Inst, str]) -> Source:
+    def alone_t(self, src: Source, own: list[str], members: list[Inst], insts: dict[Inst, str], guests: bool = False) -> Source:
         """A part's rows for noise_reading_t (`src`: the keys `own`, __entity, v<alias> of each member), where a distinct count of other
         values keeps the value of a row whose unit is the only one that holds it in the cell, empty in the others: the distinct
         ones of an entity are its component. The value is alone when the rows that hold it are all of the row's entity (or
@@ -31,7 +32,7 @@ class _Distinct(_Core):
         mine = [i for i in members if other_values(self.m, i)]
         if not mine or self.q.sample is not None:
             return src
-        cols: list[Piece] = [*(t.alias(_c(k), k, quoted=False) for k in own), t.alias(_c("__entity"), "__entity", quoted=False)]
+        cols: list[Piece] = [*(t.alias(_c(k), k, quoted=False) for k in own), t.alias(_c("__entity"), "__entity", quoted=False), *([t.alias(_c(GUEST), GUEST, quoted=False)] if guests else [])]
         for i in members:
             name = f"v{insts[i]}"
             if i not in mine:

@@ -64,6 +64,8 @@ SELECT, and its texts are parsed, never run as they stand. The rules: [docs/desi
 
 ## Apache Ossie models
 
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
+
 A model is written as an [Apache Ossie](https://github.com/apache/ossie) document (0.3) for other tools, and a document
 another tool wrote is read as a model:
 

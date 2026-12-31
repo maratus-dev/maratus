@@ -10,6 +10,7 @@ from sqlglot import exp
 from . import sqltree as t
 from .builder import REAGG, _Builder
 from .builder.bootstrap import by_rows as rowed_instance
+from .builder.guests import GUEST
 from .builder.noise_kinds import Reading, noise_kind, other_values
 from .builder.rollups import grand_mean_t
 from .builder.sql import Source, agg_t
@@ -56,6 +57,7 @@ class Parts:
     made: set[str] = field(default_factory=set)                # the outliers of windowed rankings written so far
     valued: list[tuple[str, Inst, list[int]]] = field(default_factory=list)      # (part, instance, its keys) whose rows with a value are counted beside it (statement_warned.py)
     keyed: list[tuple[str, Inst, tuple[int, ...]]] = field(default_factory=list)      # (part, an instance, the keys that read codes of missing answers) (statement_missing.py)
+    trimmed: list[tuple[Scan, list[Inst]]] = field(default_factory=list)      # the scans a trim or a cap changes, whose rows it does not rank are counted (NOT_RANKED)
     inside: list[Inst] = field(default_factory=list)           # the nested measures that merge their small groups themselves, as the answer its rows
 
     def name(self) -> str:
@@ -104,6 +106,7 @@ class Parts:
         untrimmed = src
         ids = self._row_ids(s, members[0])
         if s.trim:
+            self.trimmed.append((s, members))
             src = self._trimmed(src, s, s.trim, capped, members, [*orphaned, *ids], rolled_orph)
         if self.merge and s.rows_of_answer:
             src = self._merged(src, self.merge, js, s, members, orphaned, rolled_orph, ids, capped)
@@ -144,17 +147,17 @@ class Parts:
         counted: exp.Expr = t.agg("count")
         if s.entity_level:   # per key and entity first: the interval reads each entity's total in the cell
             src, aggs, counted = b.entity_totals_t(src, own, members, insts, {i: value(i) for i in members})
-        if self.hoisted is not None:
-            empties_of(self.hoisted, b, members[0], plain and not (s.funnel or s.entity_level or self.one_scan or self.merge or s.trim), table, s)
-        if self.hoisted is not None and not (self.merge or s.trim):
-            self.hoisted.empties += [e for i in members if (e := b.unkeyed(i, s.conds, table)) is not None]
+        if self.tally is not None:
+            empties_of(self.tally, b, members[0], plain and not (s.funnel or s.entity_level or self.one_scan or self.merge or s.trim), table, s)
+        if self.tally is not None and not (self.merge or s.trim or self.one_scan):
+            self.tally.empties += [e for i in members if (e := b.unkeyed(i, s.conds, table)) is not None]
         if s.per is not None:            # nested: the measure per entity or per value of the dimension, then the nested aggregate over those
             keys = [*own, "__per"]
             src = Source(t.subquery(src.select([*_kept(keys), *(t.alias(value(i), self.value_name(i)) for i in members),
                                                 *_summed(orphaned), *_summed([c for c, _ in rolled_orph])],
                                                group_by=[_c(k, "r") for k in keys]), "r"))
             aggs = [t.alias(agg_t(i.per[1], v(i), b.d, b.sketches_of(i)), insts[i]) for i in members if i.per]
-        if places := keyed(self, js) if self.hoisted is not None and counts_rows(self, s, members[0]) else ():
+        if places := keyed(self, js) if self.tally is not None and counts_rows(self, s, members[0]) else ():
             self.keyed.append((p, members[0], places))
         skipping = [i for i in members if skips_empties(self, s, i)]
         aggs += [t.alias(t.agg("count", v(i)), valued_name(insts[i])) for i in skipping]
@@ -187,7 +190,7 @@ class Parts:
             v = b.value_t(i)
             return t.times(t.paren(v), t.column("__bw", table)) if b.allocation(i) == "weighted" else v
         unit = b.trim_key_t(s.trim[0]) if s.trim else None         # what a trim leaves out: the entity, or a value of its `per` (an order)
-        rows: list[exp.Expr] = [*(t.alias(e, f"k{j}", quoted=False) for j, e in s.keys),
+        rows: list[exp.Expr] = [*(t.alias(e, f"k{j}", quoted=False) for j, e in s.keys), *([t.alias(b.guest_t(members[0]), GUEST, quoted=False)] if self._guests(s, members) else []),
                                 t.alias(t.lit(None), "__entity", quoted=False) if members[0] in b.rolled else t.column("__entity"),
                                 # never aliased as __entity: ClickHouse reads an alias first
                                 *([] if unit is None or unit.name == "__entity" else [t.alias(unit, "__unit", quoted=False)]),
@@ -197,6 +200,11 @@ class Parts:
                                 *map(t.column, orphaned), *rolled_rows,
                                 *(t.aliased(e, c) for e, c in b.covering_columns(members, self.insts) if c not in orphaned)]
         return Source(t.subquery(t.select(rows, s.source, where=t.and_(*s.conds) if s.conds else None), "r"))
+
+    def _guests(self, s: Scan, members: list[Inst]) -> bool:
+        """Whether the rows of a part without an entity are named (builder/guests.py): those of the fact as they are, read as they are."""
+        b = self.b
+        return self.noisy and not self.merge and s.per is None and not s.funnel and all(b.guest_key(i) is not None for i in members) and reads_cte(s.source, b.source(members[0]))
 
     def _trimmed(self, src: Source, s: Scan, trim: tuple[str, Inst], capped: bool, members: list[Inst], orphaned: list[str],
                  rolled_orph: list[tuple[str, Hop]]) -> Source:
@@ -297,8 +305,9 @@ class Parts:
         """The part's rows per (its keys, entity) too: fewer keys than the row (@total), a funnel's keys as well."""
         b, insts = self.b, self.insts
         if s.per is None:
-            self._take(b.noise_reading_t(p, b.alone_t(src, own, members, insts), own, members, insts,
-                                           {i: a for i, a in aggs.items() if capped or b.covers(i)} or None), members)
+            guests = self._guests(s, members)
+            self._take(b.noise_reading_t(p, b.alone_t(src, own, members, insts, guests), own, members, insts,
+                                           {i: a for i, a in aggs.items() if capped or b.covers(i)} or None, guests=guests), members)
             if self.q.bootstrap is not None and (by_rows := b.bootstrap_rows_t(p, src, own, members, insts)):
                 self.ctes.append(by_rows[0])
                 self.rowed.update(dict.fromkeys(by_rows[1], f"{p}_q"))
@@ -332,12 +341,15 @@ class Parts:
         part, js = b.window_part_t(p, i, members, insts, outliers)
         self.ctes.append(part)
         if self.noisy and not self.merge and not i.per:      # each entity's rows of each row's window (its outliers left out), per entity
+            guests = outliers is None and all(b.guest_key(m) is not None for m in members)
             vals: list[tuple[t.Piece, str]] = [(b.value_t(m), f'"{self.value_name(m)}"') for m in members]
+            if guests:
+                vals.append((b.guest_t(i), GUEST))
             rows = b.windowed_rows_t(i, vals) if outliers is None else b.trimmed_rows_t(i, vals, [v for _, v in vals], outliers, entity=True)
             capped = trim is not None and self.model.modifiers[trim[0]].kind == "cap"         # a capped count: the sum of its rows' factors
             keys = [f"k{j}" for j in sorted(js)]
-            read = b.alone_t(Source(t.subquery(rows, "r")), keys, members, insts)
-            self._take(b.noise_reading_t(p, read, keys, members, insts, dict.fromkeys(members, "sum") if capped else None), members)
+            read = b.alone_t(Source(t.subquery(rows, "r")), keys, members, insts, guests)
+            self._take(b.noise_reading_t(p, read, keys, members, insts, dict.fromkeys(members, "sum") if capped else None, guests=guests), members)
         elif self.noisy and not self.merge:
             for i in members:      # a nested measure over the window: its groups' values, each row's window read by an inner statement
                 self._groups(i, p, self.q.frame[0] if self.q.frame is not None else self.ends(i, p) if b.ending else "g")

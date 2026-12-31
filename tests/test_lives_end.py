@@ -34,7 +34,7 @@ def asked(e: Engine, **request: Any) -> tuple[list[Any], list[str]]:
 def test_a_cohort_the_data_does_not_hold_whole_is_named():
     values, (note,) = asked(engine(), by=["cohort_day"], as_of="2026-02-28")
     assert values == [10.0, 20.0, 1.0]
-    assert note.startswith("paid@D7: the data of pays ends on 2026-01-20 ") and "before as_of (2026-02-28): the cohorts after 2026-01-14 are shown as if" in note
+    assert note.startswith("paid@D7: not final for the cohorts after 2026-01-14: the data of pays ends on 2026-01-20 ") and "before as_of (2026-02-28)" in note
 
 
 @pytest.mark.parametrize(("request_", "values"), [
@@ -50,7 +50,7 @@ def test_players_loaded_after_the_last_payment_have_no_first_day_either():
     e = engine()
     e.con.execute("INSERT INTO players VALUES (4, DATE '2026-02-10')")
     values, (note,) = asked(Engine(e.model, con=e.con, profile_seconds=60), measures=["paid@D1"], cohort=["2026-02-01", "2026-02-28"], as_of="2026-02-28")
-    assert not values[0] and "the cohorts after 2026-01-20 are shown" in note
+    assert not values[0] and "not final for the cohorts after 2026-01-20: " in note
 
 
 def test_a_watermark_leaves_nothing_to_say():
@@ -60,7 +60,7 @@ def test_a_watermark_leaves_nothing_to_say():
 
 def test_steps_of_life_past_the_data_are_told_of_once():
     values, notes = asked(engine(), measures=["paid"], by=["life_week"], cohort=["2026-01-01", "2026-01-20"], as_of="2026-02-28")
-    assert values == [31.0] and [n.split(":")[0] for n in notes] == ["paid by life_week"] and "the steps of a cohort that reach past 2026-01-20 are 0" in notes[0]
+    assert values == [31.0] and [n.split(":")[0] for n in notes] == ["paid by life_week"] and "0 or not final in the steps of a cohort that reach past 2026-01-20: " in notes[0]
 
 
 def test_a_period_past_the_data_and_a_life_window_give_one_note_a_fact():

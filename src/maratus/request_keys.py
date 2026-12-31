@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from .dates import _whole
 from .errors import QueryError, UnknownDimension, _dimension_words, _suggest
+from .life_steps import step_tells
 from .misread import measure_as_dimension
-from .model import CLOCK_MINUTES, CLOCK_OF, GRAIN_OF, LIFECYCLE, PART_OF, UNIT_OF, Calendar, Model, Unit, life_grain, no_unit
+from .model import CLOCK_MINUTES, CLOCK_OF, GRAIN_OF, LIFECYCLE, PART_OF, UNIT_OF, AxisUnit, Calendar, Model, Unit, life_grain, no_unit
+from .model.refs import Step
 from .request_query import PER_ENTITY, PER_GRAIN, PER_OWN
 
 KeyKind = Literal["dimension", "date", "cohort", "life", "stage", "axis", "part", "clock", "entity", "own"]
@@ -26,6 +29,8 @@ class Key:
     name: str
     kind: KeyKind
     grain: Unit = "day"             # date, cohort, stage: the calendar period; unused by the other kinds
+    step: Step | None = None        # life: the days in a step, its brackets, or its period of the calendar
+    axis: tuple[str, AxisUnit] | None = None      # axis: its name (its keys count from one date) and the unit of the key
 
     @property
     def calendar(self) -> bool:
@@ -39,9 +44,15 @@ class Key:
         return "cohort" if self.kind == "cohort" else "date" if self.kind in ("date", "part", "clock") else None
 
 
-def tells(a: Key, k: Key, cal: Calendar) -> bool:
-    """Whether the period a row has in the calendar key `a` says its value of `k`: a month its quarter and its number in the year, a day every part of
-    a date but the hour, an hour its day; not a month its week, nor a quarter its month."""
+def tells(a: Key, k: Key, cal: Calendar, cohorts: Sequence[Unit] = ()) -> bool:
+    """Whether the period a row has in the key `a` says its value of `k`: a month its quarter and its number in the year, a day every part of
+    a date but the hour, an hour its day; a month of life (30 days) its quarter (90), a day of an axis its week; not a month its week, nor a quarter its
+    month, nor an hour of an axis its day (it counts from a moment, a day from a date). `cohorts`: the periods of the cohort keys beside them, which say
+    where a step by the calendar starts."""
+    if a.step is not None and k.step is not None:
+        return step_tells(a.step, k.step, isinstance(a.step, str) and any(_whole(g, a.step, cal) for g in cohorts))
+    if a.axis is not None and k.axis is not None:
+        return a.axis == k.axis or (a.axis[0] == k.axis[0] and (a.axis[1], k.axis[1]) == ("day", "week"))
     if a.kind == "clock":
         return k.kind in ("date", "part") or (k.kind == "clock" and CLOCK_MINUTES[CLOCK_OF[k.name]] >= CLOCK_MINUTES[CLOCK_OF[a.name]])
     if k.kind == "part":
@@ -60,14 +71,14 @@ def key_of(model: Model, name: Any) -> Key:
         if life_grain(name) or name in model.steps:
             if not model.entity:
                 raise UnknownDimension(f"{name}: the model has no entity, so its rows have no day of life")
-            return Key(name, "life")
+            return Key(name, "life", step=model.steps[name])
         if (name.startswith("stage_") and (grain := cal.unit(name[6:])) is not None
                 or name.startswith(LIFECYCLE) and (grain := GRAIN_OF.get(name[len(LIFECYCLE):])) is not None):   # lifecycle: plain periods
             if not model.entity:
                 raise UnknownDimension(f"{name}: the model has no entity, so its rows are neither new nor returning")
             return Key(name, "stage", grain)
         if name in model.axes:
-            return Key(name, "axis")
+            return Key(name, "axis", axis=(model.axes[name][0].name, model.axes[name][1]))
         if name in PART_OF:
             return Key(name, "part")
         if name in model.dimensions:

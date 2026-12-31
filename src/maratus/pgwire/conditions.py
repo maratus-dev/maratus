@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
-import re
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -109,18 +108,50 @@ def _cond(x: exp.Expr, b: Build, neg: bool) -> dict[str, Any]:
             if not isinstance(x.expression, exp.Null):
                 raise Refused("IS takes NULL or NOT NULL here")
             return {c.name: {"empty": bool(x.args.get("negate")) == neg}}
-        case exp.Like():
-            c = _dimension(column(x.this, b))
-            pattern = value(x.expression)
-            if neg or x.args.get("negate") or not isinstance(pattern, str) or not re.fullmatch(r"[^%_\\]*%", pattern):
-                if isinstance(pattern, str) and not re.search(r"[%_\\]", pattern) and not neg and not x.args.get("negate"):
-                    return {c.name: [pattern]}
-                raise Refused("LIKE is supported as 'text%' (a value that starts with the text)")
-            return {c.name: {"starts_with": pattern[:-1]}}
+        case exp.Like() | exp.ILike() | exp.Escape():
+            return _like(x, b, neg)
         case exp.Column():
             c = _dimension(column(x, b))
             return {c.name: [not neg]}
-    raise Refused(f"{x.sql(dialect='postgres')}: not a condition the endpoint reads (=, <>, <, >, IN, BETWEEN, IS NULL, LIKE 'x%', AND, OR, NOT)")
+    raise Refused(f"{x.sql(dialect='postgres')}: not a condition the endpoint reads (=, <>, <, >, IN, BETWEEN, IS NULL, LIKE, ILIKE, AND, OR, NOT)")
+
+
+def _like(x: exp.Expr, b: Build, neg: bool) -> dict[str, Any]:
+    """LIKE and ILIKE whose pattern is a text with % at its ends: the words of a filter. A wildcard after the escape (the backslash, or ESCAPE's) is a letter."""
+    escape: Any = "\\"
+    if isinstance(x, exp.Escape):
+        x, escape = x.this.unnest(), value(x.expression)
+    if not isinstance(x, (exp.Like, exp.ILike)):
+        raise Refused("ESCAPE is read after LIKE and ILIKE")
+    c = _dimension(column(x.this, b))
+    pattern = value(x.expression)
+    if neg or x.args.get("negate"):
+        raise Refused("NOT LIKE is not supported: a filter has no word for a text without a part; list the values (NOT IN)")
+    if not isinstance(pattern, str) or not isinstance(escape, str) or len(escape) > 1:
+        raise Refused("LIKE takes a text: 'text%', '%text' or '%text%'")
+    parts: list[str | None] = []            # the letters, and None for each %
+    letters = iter(pattern)
+    for ch in letters:
+        if ch == escape:
+            if (after := next(letters, None)) is None:
+                raise Refused("LIKE: the pattern ends with its escape character")
+            parts.append(after)
+        elif ch == "_":
+            raise Refused("LIKE: _ (any one letter) is not supported; as a letter it is written \\_")
+        else:
+            parts.append(None if ch == "%" else ch)
+    first, last = bool(parts) and parts[0] is None, bool(parts) and parts[-1] is None
+    while parts and parts[0] is None:
+        parts.pop(0)
+    while parts and parts[-1] is None:
+        parts.pop()
+    if None in parts:
+        raise Refused("LIKE is supported as 'text%', '%text' and '%text%': no % inside the text")
+    text = "".join(p for p in parts if p is not None)
+    if not text and (first or last):
+        return {c.name: {"empty": False}}                 # LIKE '%': any value
+    word = "contains" if first and last else "ends_with" if first else "starts_with" if last else "in"
+    return {c.name: {word: text, **({"case_sensitive": False} if isinstance(x, exp.ILike) else {})}}
 
 
 def _dimension(c: Column | None) -> Column:

@@ -46,6 +46,7 @@ class Forecasts:
         if not held:
             self.zoned = along
         until = min([self.whole_until(r) for r in reads] or [min(self.period[1], self.as_of) if self.period else self.as_of])
+        until = self.period[1] if until == dt.date.max else until             # a plan that ignores `period`: the rows go to its end
         first = trunc(self.names()[along], until + dt.timedelta(days=1))
         fit = [all(self.whole(r, k, along) for r in reads) for k in keys]
         if held:                                  # a backtest: the last `held` periods before the first forecast held out
@@ -61,7 +62,7 @@ class Forecasts:
                       "retail_quarter": 4}.get(self.names()[along], 0)
             if not season and not seek:
                 raise Refused("seasons along a year")
-            bound = trunc(self.names()[along], min(self.as_of, self.period[1]) + dt.timedelta(days=1))
+            bound = trunc(self.names()[along], self.last_counted(reads) + dt.timedelta(days=1))
             for _ in range(held * max(folds, 1)):
                 bound = trunc(self.names()[along], bound - dt.timedelta(days=1))
             whole = self.whole_before(bound, along)
@@ -85,12 +86,12 @@ class Forecasts:
                 season = season_found(fitted, most)
                 if not held:
                     for j in rows:
-                        self.lengths[keys[j]] = season if season > 1 else None
+                        self.lengths[keys[j][:len(self.by)]] = season if season > 1 else None
             if method in ("croston", "croston_sba") and auto:              # a factor of its own for the values and for the periods between them
                 past = [(-3, croston_run(fitted))]
                 if not held:
                     for j in rows:
-                        self.chosen[keys[j]] = past[0][1][1:] if past[0][1] else (None, None)
+                        self.chosen[keys[j][:len(self.by)]] = past[0][1][1:] if past[0][1] else (None, None)
             elif method in SIMPLE and not (auto or (side and method in ("theta", "damped"))):    # closed forms of their own (simple_estimate)
                 past = [(-1, fitted)]
             elif method in ("winters", "winters_mul") or auto or (side and method in ("smooth", "holt", "theta", "damped")):   # the smoothing run
@@ -104,7 +105,7 @@ class Forecasts:
                     past.append((-2, fitted))
                 if auto and not held:
                     for j in rows:
-                        self.chosen[keys[j]] = past[0][1][-1] if past[0][1] is not None else (None, None, None)
+                        self.chosen[keys[j][:len(self.by)]] = past[0][1][-1] if past[0][1] is not None else (None, None, None)
             step = 0
             for n, j in enumerate(rows, 1):
                 day = keys[j][along]
@@ -115,7 +116,7 @@ class Forecasts:
                               if past and past[0][0] == -3 else simple_estimate(method, params, past[0][1], step, side, level, season) if past and past[0][0] == -1 else
                               theta_run(past, step, side, level) if method == "theta" else estimate(method, params, past, step, n, side, level))
                     if not held:
-                        self.zones.add(keys[j])
+                        self.zones.add(keys[j][:len(self.by)])
         return out
 
     def whole_before(self, bound: dt.date, along: int) -> int:
@@ -142,7 +143,7 @@ class Forecasts:
         if len(params) > (1 if side else 0):
             raise Refused("auto with numbers")
         along, grain = self.along(), self.names()[self.along()]
-        bound = trunc(grain, min(self.as_of, self.period[1]) + dt.timedelta(days=1))
+        bound = trunc(grain, self.last_counted(self.reads(x)) + dt.timedelta(days=1))
         held = min(ahead, self.whole_before(bound, along) // 2)
         if held < 1:
             raise Refused("auto with fewer than two whole periods")
@@ -183,10 +184,10 @@ class Forecasts:
             for j in rows:
                 if won is not None:
                     out[j] = races[won[1]][3][j]
-                    self.methods[keys[j]] = name = races[won[1]][0]
-                    a, b, c = (*(races[won[1]][4].get(keys[j]) or ()), None, None, None)[:3]
+                    self.methods[keys[j][:len(self.by)]] = name = races[won[1]][0]
+                    a, b, c = (*(races[won[1]][4].get(keys[j][:len(self.by)]) or ()), None, None, None)[:3]
                     k = {"smooth": 1, "holt": 2, "damped": 3, "winters": 3}.get(name, 0)
-                    self.wide[keys[j]] = (a if k else None, b if k > 1 else None, c if name == "winters" else None, c if name == "damped" else None)
+                    self.wide[keys[j][:len(self.by)]] = (a if k else None, b if k > 1 else None, c if name == "winters" else None, c if name == "damped" else None)
                 elif not side and keys[j][along] is not None and keys[j][along] < first:
                     out[j] = None if values[j] is None else float(values[j])
         return out
@@ -202,7 +203,7 @@ class Forecasts:
         if self.level and (self.along() is None or self.no_line("backtest") or self.names()[self.along()] not in GRAINS):
             return [None] * len(keys)
         if folds > 1 and self.along() is not None:
-            bound = trunc(self.names()[self.along()], min(self.as_of, self.period[1]) + dt.timedelta(days=1))
+            bound = trunc(self.names()[self.along()], self.last_counted(self.reads(x)) + dt.timedelta(days=1))
             if self.whole_before(bound, self.along()) <= folds * held:
                 raise Refused("fewer whole periods than the folds hold out")
         est = self.forecast("", values, keys, held, method, list(params), x, held, fold, folds)

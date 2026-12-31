@@ -287,7 +287,7 @@ class Evaluator(Coverage, DataEnds, DimensionValues, QuantileGroups, Answers, Po
         if fine and any(call.search(t) for t in read for call in (FORECAST_CALL, BACKTEST_CALL)):
             raise Refused("a forecast by hour or minute")
         if any(FORECAST_CALL.search(t) for t in read):       # a formula the request does not read forecasts nothing
-            req = self.forecast_request(req, max(int(m[3]) for t in read for m in FORECAST_CALL.finditer(t)))
+            req = self.forecast_request(req, [(int(m[3]), m[2]) for t in read for m in FORECAST_CALL.finditer(t)])
         elif any(BACKTEST_CALL.search(t) for t in read):     # a backtest adds no rows, but reads the periods of `period` as a forecast
             by = list(req.get("by") or [])
             self.dated_along(by)

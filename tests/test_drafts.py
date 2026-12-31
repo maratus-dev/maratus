@@ -270,6 +270,26 @@ def test_having_order_by_and_limit_are_the_request_s(shop):
     assert all(outcomes[n].ok for n in ("q28_orders", "q35_carts", "q39_revenue"))
 
 
+@pytest.mark.parametrize(("order", "sort"), [
+    ("1 DESC, 3 DESC", [["month", "desc"], ["n", "desc"]]), ("1 DESC, n", [["month", "desc"], ["n", "asc"]]), ("1 DESC, 3 DESC, status, 3", [["month", "desc"], ["n", "desc"], ["status", "asc"]]),
+])
+def test_every_column_of_order_by_is_a_key_of_the_sort(shop_db, order, sort):
+    """The last month holds several statuses, so LIMIT 1 after `month, n` keeps the status with the most orders of it (or the
+    fewest); sorted by the month alone, whichever row the ties give."""
+    d = _draft(shop_db, [f"SELECT date_trunc('month', order_date) AS m, status, count(*) AS n FROM orders GROUP BY 1, 2 ORDER BY {order} LIMIT 1"])
+    control = next(iter(d.model["controls"].values()))
+    assert control["request"]["sort"] == sort and control["request"]["limit"] == 1
+    assert d.ok, str(d.reconciliation)
+
+
+def test_a_sort_goes_as_far_as_the_query_selects(shop_db):
+    sql = "SELECT status, count(*) AS n FROM orders GROUP BY 1 ORDER BY 2 DESC, sum(amount) DESC LIMIT 2"
+    d = _draft(shop_db, [sql, sql.replace(" LIMIT 2", "")])
+    first, second = d.model["controls"].values()
+    assert first["request"]["sort"] == second["request"]["sort"] == ["n", "desc"]
+    assert "goes on with SUM(amount), which the query does not select" in d.yaml()
+
+
 def test_window_functions_become_the_request_s_calculations(shop):
     """A running total, a share of the total, a rank, a change on the month before, a running total per channel and a
     share within each month: each a formula of the control's request (running, @total, rank, previous, @by), each giving

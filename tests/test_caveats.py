@@ -104,10 +104,26 @@ def test_the_catalog_the_description_and_osi_carry_it(tmp_path):
     path = tmp_path / "m.yaml"
     path.write_text(yaml.safe_dump(RAW, sort_keys=False), encoding="utf-8")
     doc = to_osi(path).document
-    assert f"'instructions': '{TEST}'" in str(doc)
+    assert f"'instructions': 'Caveat: {TEST}'" in str(doc)
     for trust in (True, False):
         back = from_osi(doc, trust=trust).model
         assert (back["measures"]["revenue"]["caveat"], back["dimensions"]["country"]["caveat"], back["facts"]["refunds"]["caveat"]) == (TEST, HQ, LATE)
+    core = from_osi(doc, extension=False)                 # the core alone: the mark tells a caveat from another tool's instructions
+    assert (core.model["measures"]["revenue"]["caveat"], core.model["dimensions"]["country"]["caveat"]) == (TEST, HQ)
+    assert core.model["facts"]["refunds"]["caveat"] == LATE and not any("instructions" in n for n in core.notes)
+
+
+def test_another_tools_instructions_are_no_caveat_and_the_import_says_so():
+    doc = {"version": "0.3.0.dev0", "name": "m", "ai_context": "Answer in euros", "datasets": [
+        {"name": "sales", "source": "sales", "ai_context": {"instructions": "One row a sale"},
+         "fields": [{"name": "amount", "expression": {"sql": "amount"}}, {"name": "day", "expression": {"sql": "day"}, "dimension": {"is_time": True}},
+                    {"name": "shop", "expression": {"sql": "shop"}, "dimension": {"is_time": False}, "ai_context": {"instructions": "Prefer it to city"}}],
+         "metrics": [{"name": "revenue", "expression": {"sql": "SUM(amount)"}, "ai_context": {"instructions": "Caveat: no VAT", "synonyms": ["turnover"]}}]}]}
+    back = from_osi(doc)
+    assert back.model["measures"]["revenue"] == {"fact": "sales", "agg": "sum", "expr": "amount", "synonyms": ["turnover"], "caveat": "no VAT"}
+    assert "caveat" not in back.model["dimensions"]["shop"] and "caveat" not in back.model["facts"]["sales"]
+    note = next(n for n in back.notes if n.startswith("instructions"))
+    assert "the model, dataset sales, field sales.shop;" in note and "revenue" not in note
 
 
 def test_a_feature_table_and_a_change_say_it():

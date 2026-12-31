@@ -11,14 +11,15 @@ from .dates import splits
 from .errors import Conflict, UnknownMeasure, _measure_words, _suggest
 from .formula import FormulaError, parse_formula, parse_reference
 from .formula import build as build_formula
-from .model import GRAINS, SAME, STATES, Measure, Model, ModelError, cohort_grain, compare_of, is_share, shift_name, units_note, window_name
+from .model import SAME, STATES, Measure, Model, ModelError, cohort_grain, compare_of, is_share, shift_name, units_note, window_name
 from .model.refs import bare_said
 from .model.splits import SIZE, change_of, split_formula, split_size
 from .notes import Note
 from .resolve_base import BaseMeasures
 from .resolve_compare import Comparisons
 from .resolve_inst import AVERAGE_PARTS, GUARDED, Inst, Moment, _Ctx, _plain, _show, _union, average_part, context
-from .rounding import places, ranked, rounded_t
+from .rounding import places, ranked
+from .whole_numbers import rounded_t
 
 
 class Resolver(Comparisons, BaseMeasures):
@@ -70,7 +71,7 @@ class Resolver(Comparisons, BaseMeasures):
             # ... and so is a group of a step of life: a cell of the triangle, counted once its cohorts have lived it
             # ... and a group of a cohort key: a cohort, a row of the answer by that key
             # ... and a group of a measure with a guard: the guard is asked in each group, as in a row of the answer by it
-            if ((of := self.model.measures[inner.name]).base and not of.funnel and of.guard is None and x.per not in GRAINS and x.per not in self.model.steps and not x.also
+            if ((of := self.model.measures[inner.name]).base and not of.funnel and of.guard is None and self.model.calendar.unit(x.per) is None and x.per not in self.model.steps and not x.also
                     and not cohort_grain(str(x.per))):
                 e = self._base(inner.name, self._apply(inner.name, list(inner.mods), ctx), (name, str(x.agg), str(x.per)))
             else:
@@ -146,7 +147,7 @@ class Resolver(Comparisons, BaseMeasures):
         """The instance with where the windows over dates written in its formula end (SEMANTICS section 5): per a calendar grain at each
         group's own period (`rolling`: DAX's AVERAGEX over the dates of a measure with DATESINPERIOD), else on the answer row's last
         day, as one on the measure itself (`framed`)."""
-        grains = [per for per in self.model.measures[i.measure].pers if per in GRAINS]
+        grains = [per for per in self.model.measures[i.measure].pers if self.model.calendar.unit(per)]
         own = under if i.window is None else self.inner(replace(i, window=None))[1] if grains else None
         if own is None or not any(j.over_dates for j in own.insts):
             return i
@@ -162,7 +163,7 @@ class Resolver(Comparisons, BaseMeasures):
         """The shift of a nested measure per a period that the shift cuts or merges (dates.splits) over a state or a window that ends at each
         of its groups' periods: they are read on days of the answer's calendar, and the groups are the periods before the shift. Per day they are counted
         without the shift, and each day is moved to its row (`own_days`); else, and under a trim (ranked in the row) or a life window, refused."""
-        grains = [per for per in self.model.measures[i.measure].pers if per in GRAINS and i.shift is not None and splits(per, i.shift)]
+        grains = [per for per in self.model.measures[i.measure].pers if self.model.calendar.unit(per) and i.shift is not None and splits(per, i.shift)]
         if not grains or i.shift is None or not (i.rolling or self._under(under, lambda j: self.model.measures[j.measure].on in STATES)):
             return i
         if "day" in grains and i.life is None and i.trim is None and i.window is None and i.cut is None and not self._under(under, lambda j: j.trim is not None or j.life is not None):

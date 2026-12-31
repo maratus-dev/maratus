@@ -41,7 +41,8 @@ Tableau's (its JDBC driver), Superset, Metabase, Grafana, DBeaver, psql. Cube ch
 4. **WHERE keeps SQL's three-valued logic.** A condition on dimensions becomes `filters` (values as literals, names checked
    against the model): `country <> 'DE'` is `{"not": ["DE"], "empty": false}`, since SQL drops the rows without a
    country, which the request's `not` alone keeps (Looker's and Power BI's habit); NOT is pushed down to the comparisons.
-   `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `BETWEEN`, `IS [NOT] NULL`, `LIKE 'text%'` (`starts_with`), `AND`,
+   `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `BETWEEN`, `IS [NOT] NULL`, `LIKE` of `'text%'`, `'%text'`, `'%text%'` (`starts_with`, `ends_with`,
+   `contains`; `ILIKE` with `case_sensitive: false`; a wildcard after the escape is a letter), `AND`,
    `OR`, `NOT`; anything else is refused.
 5. **Dates of calendar keys are the period.** A condition on `day`, `month`, ... (`cohort_month` ...) joined by AND
    narrows `period` (`cohort`) to the days whose period passes it: `month > '2026-03-15'` starts on 1 April,
@@ -51,8 +52,10 @@ Tableau's (its JDBC driver), Superset, Metabase, Grafana, DBeaver, psql. Cube ch
 6. **HAVING** on measures becomes `having`; **ORDER BY, OFFSET, LIMIT and DISTINCT** are applied to the answer's rows (a
    key or a measure not shown may order them); Power BI's `limit 1000001` costs nothing. A SELECT over a SELECT (Power BI
    wraps its queries) is merged by sqlglot's optimizer when it can be, else the outer one may pick, rename, order and
-   cut the inner's columns. Joins, window functions, WITH, UNION and expressions over keys other than `date_trunc` are
-   refused (Cube runs them in its own engine; here they are a future item).
+   cut the inner's columns, and what else it does is computed from the inner's rows (decision 15). Joins, window
+   functions, UNION and expressions over keys other than `date_trunc` are refused (Cube runs them in its own engine). A
+   clause the translation does not read (`pgwire/clauses.py`: TABLESAMPLE, DISTINCT ON, a DISTINCT inside SUM, a time
+   zone in `date_trunc`) is refused, never read past.
 7. **A slicer's list**: a SELECT of one dimension without a measure gives its values as written in its own table
    (`engine.values`, at most 1000, with a notice when cut); other keys without a measure, the keys the first measure that
    reaches them has rows for.
@@ -68,8 +71,8 @@ Tableau's (its JDBC driver), Superset, Metabase, Grafana, DBeaver, psql. Cube ch
    The catalog is read-only once filled, and a statement that writes (`WITH a AS (SELECT 1) DELETE FROM pg_type`, a
    `DELETE` inside a CTE, `SELECT INTO`) is refused (25006) before it reaches SQLite.
 10. **The protocol**: version 3, the simple and the extended query protocol (Npgsql and libpq use the extended one),
-    text and binary formats (Npgsql reads every column in binary), `SET`, `SHOW`, transactions as no-ops with their
-    status kept (an error aborts the transaction until ROLLBACK, as PostgreSQL does), `EXPLAIN` that shows the request and
+    text and binary formats (Npgsql reads every column in binary), `SET`, `SHOW`, transactions, which hold the settings
+    alone (an error aborts the transaction until ROLLBACK, as PostgreSQL does), `EXPLAIN` that shows the request and
     the engine's statement. No TLS (an `SSLRequest` is answered `N`: the client goes on in clear), no COPY, no
     cancel. A password is asked for in clear text; it is compared in constant time, and so is the user name of
     `--user`, after the password is read: a wrong user and a wrong password get the same answer (28P01 "password
@@ -114,10 +117,36 @@ Tableau's (its JDBC driver), Superset, Metabase, Grafana, DBeaver, psql. Cube ch
     2 000 000 steps of building the automaton, so a pattern cannot make it slow either. As in PostgreSQL, `.` matches a
     line break and `^`, `$` only the ends of the text.
 
+14. **`as_of` is a setting of the connection** (`pgwire/settings.py`): `SET as_of`, `SET semantic.as_of`, `set_config()`,
+    or a parameter of the startup message (`options=-c as_of=...`); else the server's `--request`, else today minus the
+    model's `as_of_lag`. PostgreSQL's rules hold: undone with a transaction rolled back, `SET LOCAL` until its end,
+    `RESET` and `DISCARD ALL` (what a driver's pool sends between two reports) back to what the connection started with,
+    the statements of one simple query one transaction. A prepared statement is answered as of the day in force when it
+    runs. A list of PostgreSQL's settings that drivers and tools send is taken: none changes a number here, and TimeZone,
+    which PostgreSQL would count days in, is answered with a warning that says so. Every other name is refused with
+    42704, a dotted one too (PostgreSQL keeps those as placeholders): a misspelt `as_off`, `min_group`, or a tenant's id
+    for row-level security that nothing here reads would be a report of another number than the one asked for. So is a
+    `SET ROLE` to another user. Until this rule `SET` took any name: `SET as_of` was shown by `SHOW` and used by nothing.
+
+15. **Over an inner SELECT** the endpoint computes itself (`pgwire/over.py`, `outer.py`; Cube: post-processing in
+    DataFusion): WHERE, GROUP BY, HAVING, ORDER BY, the five aggregates, arithmetic, CASE, COALESCE, NULLIF, casts
+    between numbers and dates, with PostgreSQL's meaning, over the rows in memory; WITH is read as SELECTs in
+    parentheses. Not in SQLite, as the catalog: its dates are texts, its decimals floats. The rows are those of the
+    inner GROUP BY, so SUM over them is SQL's own sum; of distinct counts it comes with `NOT_ADDITIVE`. An inner SELECT
+    without GROUP BY gives each value of its keys once and the measures of each (Power BI's import): an aggregate over
+    its measures, or a count of its rows, would be a number of nothing, and is refused.
+16. **MIN, MAX, COUNT(DISTINCT ...) of a key** are such an outer SELECT over the values of the key: those the first
+    measure that reaches it has rows for, as of the day and under the WHERE of the statement, with the notice
+    `KEYS_WITH_ROWS` that names the measure. Each output is asked by itself, so the key beside it changes nothing.
+17. **A top N** goes to the engine as `sort` and `limit` when a measure leads the order. The engine puts empty values
+    last in both directions, PostgreSQL first when descending: a flag of the empty ones (`pgwire_empty_1`) leads the
+    sort then, but for counts, which are never empty. A key that leads the order stays here (databases sort texts by
+    their own rules), as do DISTINCT and a server whose `--request` has its own `sort` or `limit`. The top
+    10 of 300 000 values of a dimension (3 million rows, DuckDB, 2 threads): 1.35 s before, 0.25 s after.
+
 ## Open questions
 
-- `as_of` comes from `--request '{"as_of": ...}'` for the whole server, else today minus the model's `as_of_lag`. A
-  report that needs another day per query has no way yet (a session setting, or a pseudo-column in WHERE, as Power BI's
+- A report that needs another day per query, not per connection, has no way yet (a pseudo-column in WHERE, as Power BI's
   parameters would write).
 - Power BI's default summarization is SUM: a distinct count or an average is refused until the column's summarization is
   changed (Count (Distinct), Average). Cube does the same. An option to read any aggregate of any measure as the measure

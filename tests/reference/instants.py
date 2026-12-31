@@ -40,6 +40,11 @@ def moment(v: Any) -> bool:
     return isinstance(v, Clock) and v.utc is not None
 
 
+def ordering(v: Any) -> Any:
+    """A value of a key that orders rows: a moment as its instant (none where its place is not known), as the clock shows an hour twice."""
+    return v.utc if isinstance(v, Clock) else v
+
+
 def wall(v: Any) -> Any:
     """A value without its instant: the time the clock shows, as a dimension's value and what is written into a table are."""
     return dt.datetime.combine(v.date(), v.time()) if isinstance(v, Clock) else v

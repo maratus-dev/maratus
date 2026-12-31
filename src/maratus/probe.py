@@ -9,12 +9,15 @@ data has case and spaces aside (through `lower(trim(...))`, over the distinct va
   a role of one): every row of that table;
 - a dimension of a fact's table (an order's status, an event's type) or a dimension of facts (`facts:`): the rows of
   that fact (each fact) of the request's `period`, as the fact's CTE cuts them (on the bare column, so a partition or a
-  row group outside is skipped), up to as_of without a period; every row of a fact without a date.
+  row group outside is skipped), up to as_of without a period; every row of a fact without a date;
+- a state, a first or last value: the rows it is taken from, up to as_of whatever the period (the plan in force in March began before);
+- a dimension of a table the engine makes of a fact's rows (`groups`, `changes`): the rows of that fact up to as_of, by the SQL of the one column it reads,
+  where the column holds a value of one row (first, last, min, max, the key). A value in none of them is in no group; the groups are not made
+  once more to look among them, so a value of some row that no group has now is not told: it is not misspelt.
 
 At most MAX_LOOKED values (50), of whole filters in the order of the request: a filter of thousands of values (a BI
-tool's chain of OR) and those after it are not looked for. Not probed: a dimension from a measure, over dimensions, of
-a state, a first or last value, behind a bridge (its table is the bridge), of a table the engine derives, of dates,
-with a closed list (`values:` refuses another value when the request is read), and the calendar keys.
+tool's chain of OR) and those after it are not looked for. Not probed: a dimension from a measure, over dimensions, behind a bridge (its table
+is the bridge), of a column of groups that counts or adds up, of dates, with a closed list (`values:` refuses another value when the request is read), and the calendar keys.
 
 The statement: one row of the probe (`p`, a subquery per dimension, crossed), joined to the answer's rows numbered in the
 answer's order (`n`), on a constant: an answer without rows is one row of the probe with empty columns, PROBE_ROW empty.
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
@@ -35,7 +39,7 @@ from .builder import _Builder
 from .dialect import DuckDB
 from .filter_tree import FilterTree, conjuncts
 from .filter_values import PROBE_ROW, Looked, Probe, absent_notes, norm
-from .formula import columns_in
+from .formula import columns_in, qualify
 from .model import Dimension, Fact, Model
 from .model.neighbours import reading
 from .model.refs import IDENT
@@ -52,7 +56,7 @@ from .warned import BEYOND, LimitTied, names, warned_names
 
 ONE = "__probe_j"        # the constant both sides of the join have
 NUMBER = "__probe_n"     # the row's place in the answer's order
-RANK, TIED = "__probe_r", "__probe_t"     # with `limit`: the row's rank by `sort` alone, and the rows equal to it in `sort`
+LIMITED = RANK, TIED = "__probe_r", "__probe_t"     # with `limit`: the row's rank by `sort` alone, and the rows equal to it in `sort`
 MAX_LOOKED = 50          # values looked for in one statement, of whole filters in the request's order
 
 
@@ -69,16 +73,59 @@ def _leaves(q: Query) -> list[tuple[str, Allowed, bool]]:
 
 def _probed(model: Model, dim: Dimension) -> bool:
     """Whether the dimension's values are looked for in the data (the module's docstring)."""
-    if dim.measure or dim.over or dim.state or dim.take or dim.pick or dim.values or dim.value_type == "date":
+    if dim.measure or dim.over or dim.pick or dim.held or dim.values or dim.value_type == "date" or (dim.bins and (dim.state or dim.take)):
         return False
     if (h := model.hierarchies.get(dim.table)) is not None:      # a column of the nodes' own table; its level, its distance: any number
         return not h.own(dim)
-    return bool(dim.of_facts) or (dim.table not in model.bridges and not model.is_derived(dim.table))
+    return bool(dim.of_facts) or (dim.table not in model.bridges and (not model.is_derived(dim.table) or _made_of(model, dim) is not None))
+
+
+@dataclass(frozen=True, slots=True)
+class _Made:
+    """The one column a dimension reads of a table the engine makes of the rows of `source`: a value of one of its rows, `expr`, of those that pass `where`."""
+    source: Fact
+    column: str
+    expr: str
+    where: tuple[str, ...]
+
+
+def _made_of(model: Model, dim: Dimension) -> _Made | None:
+    """None where the values of the column are not those of a row (a count, a sum), or the dimension reads several columns."""
+    read = columns_in(dim.expr)
+    if len(read) != 1:
+        return None
+    (name,) = read
+    if (g := model.grouped(dim.table)) is not None:
+        if name in g.per:
+            return _Made(model.facts[g.of], name, g.read[g.per.index(name)], (g.where,) if g.where else ())
+        c = next((c for c in g.columns if c.name == name and c.agg in ("first", "last", "min", "max")), None)
+        return None if c is None or c.expr is None else _Made(model.facts[g.of], name, c.expr, tuple(w for w in (g.where, c.where) if w))
+    if (f := model.derived(dim.table)) is None or (ch := f.changes) is None or ch.pick == "avg":
+        return None
+    expr = ch.key if name == ch.key else dict(ch.values).get(name)
+    return None if expr is None else _Made(model.facts[ch.of], name, expr, (ch.where,) if ch.where else ())
+
+
+def _made_rows(model: Model, q: Query, b: _Builder, dim: Dimension, made: _Made) -> tuple[exp.Expr, exp.Expr, list[exp.Expr], str, bool]:
+    """_rows of a dimension of a table the engine makes: its SQL over the values of the rows the table is made of."""
+    f = made.source
+    names = {x for text in (made.expr, *made.where) for x in columns_in(text)}
+    rows = valued_t(model, reading(f, names), partial(b.rel_t, f.table), f.table, b.joined_t)
+    known = [t.paren(t.or_(t.is_null(t.piece(f.start(f.table))), t.and_(*span)))] if not f.ahead and (span := b.span_of_t(f, f.table, (None, q.as_of))) else []       # a row without a date is in its group
+    values: exp.Expr = t.select([t.alias(t.paren(qualify(made.expr, f.table)), made.column, quoted=False)], rows, where=t.and_(*known, *(t.paren(qualify(w, f.table)) for w in made.where)))
+    if not IDENT.fullmatch(dim.expr):           # SQL over a group without a value may give one
+        values = t.union_all([values, t.select([t.alias(t.lit(None), made.column, quoted=False)])])
+    return t.subquery(values, dim.table), t.piece(_own(dim)), [], f"{f.name}{f' up to {q.as_of}' if known else ''}, whose rows {dim.table} is made of", False
 
 
 def _computed(dim: Dimension) -> bool:
     """Whether the dimension is computed from the row, not a column of it."""
     return any(IDENT.fullmatch(x) is None for x in ([x for _, x in dim.of_facts] or [dim.expr]))
+
+
+def _own(dim: Dimension) -> str:
+    """The dimension's SQL on the rows of its table; of a state, a first or last value too."""
+    return qualify(dim.expr, dim.table) if dim.state or dim.take else dim.own_sql
 
 
 def _span_words(model: Model, q: Query, facts: list[Fact]) -> str:
@@ -92,6 +139,10 @@ def _rows(model: Model, q: Query, b: _Builder, dim: Dimension) -> tuple[exp.Expr
     """(what stands in FROM, the value's expression on it, the conditions that keep the rows, the rows in words,
     whether the rows looked at are only those of the request's period): where the dimension's values are looked for."""
     assert q.as_of is not None
+    if not dim.of_facts and (made := _made_of(model, dim) if model.is_derived(dim.table) else None) is not None:
+        return _made_rows(model, q, b, dim, made)
+    if dim.state or dim.take:         # taken from rows before the period too
+        q = replace(q, period=None)
     dates: tuple[dt.date | None, dt.date | None] = (q.period[0], q.period[1]) if q.period else (None, q.as_of)
     if dim.of_facts:                   # each fact's value over its rows of the period, stacked
         facts = [model.facts[n] for n, _ in dim.of_facts]
@@ -102,8 +153,8 @@ def _rows(model: Model, q: Query, b: _Builder, dim: Dimension) -> tuple[exp.Expr
         return t.subquery(t.union_all(each), "u"), t.col("v", "u", quoted=False), [], _span_words(model, q, [f for f in facts if f.date]) if dated else "the data", bool(q.period and dated)
     keyed = model.tables.get(dim.table) is not None or (model.entity is not None and model.entity.table == dim.table)
     fact = None if keyed else next((f for f in model.facts.values() if f.table == dim.table and f.changes is None), None)
-    span = b.span_of_t(fact, fact.table, dates) if fact is not None else []
-    rel, x = b.rel_t(model.source(dim.table) if dim.table in model.hierarchies else dim.table, dim.table), t.piece(dim.own_sql)     # a hierarchy's nodes, not their pairs
+    span = b.span_of_t(fact, fact.table, dates) if fact is not None and not (fact.ahead and (dim.state or dim.take)) else []
+    rel, x = b.rel_t(model.source(dim.table) if dim.table in model.hierarchies else dim.table, dim.table), t.piece(_own(dim))     # a hierarchy's nodes, not their pairs
     if fact is None or not span:
         return rel, x, [], f"the data (the table {model.source(dim.table)})", False
     return rel, x, span, _span_words(model, q, [fact]), bool(q.period)
@@ -195,7 +246,7 @@ def probe_of(model: Model, q: Query, tables: dict[str, str], d: DuckDB, answer: 
     b = _Builder(model, q, tables, d)
     small = hoisted.small if hoisted is not None else []
     likes = contexts(model, q, b) if mentions(model, q) else []       # the entities a like-for-like comparison leaves out (probe_like.py)
-    limited = _limit_tie(model, asked, flags)
+    limited = limit_tie(model, asked, flags)
     if not looked and not counts and not empties and not warned and not likes and not small and limited is None:
         return None
     outside = _reads_outside(model, q)
@@ -247,7 +298,7 @@ def probe_of(model: Model, q: Query, tables: dict[str, str], d: DuckDB, answer: 
     if limited is not None:       # rows past the limit, numbered and left out again below
         mine.set("limit", exp.Limit(expression=t.lit(limited.limit + BEYOND)))
     inner = t.select([t.star("a"), *sorts, t.alias(t.lit(1), ONE, quoted=False)], t.subquery(mine, "a"))
-    ties = _tied_rows(limited, order[:len(limited.sort) + int(merge)], merge) if limited is not None else []
+    ties = tied_rows(limited, order[:len(limited.sort) + int(merge)], merge) if limited is not None else []
     numbered = t.select([t.star("n0"), t.alias(t.window(t.func("row_number"), order=order), NUMBER, quoted=False), *ties], t.subquery(inner, "n0"))
     at_cut: list[exp.Expr] = []
     if limited is not None:
@@ -267,16 +318,16 @@ def probe_of(model: Model, q: Query, tables: dict[str, str], d: DuckDB, answer: 
     return Probe("", matched, outside, tuple(counts), tuple(empties), (*(w.what for w in warned), *([limited] if limited is not None else [])), compared, tuple(small)), sql
 
 
-def _limit_tie(model: Model, q: Query, flags: tuple[str, ...]) -> LimitTied | None:
+def limit_tie(model: Model, q: Query, flags: tuple[str, ...]) -> LimitTied | None:
     """The `limit` of a request whose sort by a measure may leave rows equal; None without one, or with total rows (cut inside, one of the statements
-    stacked) or in an experiment."""
+    stacked: statement_warned.limit_tied asks for that one) or in an experiment."""
     rest = tuple(k for k in q.by if k not in dict(q.sort or ()))
     if flags or not q.limit or not q.sort or not rest or model.trial is not None or not any(c in q.measures for c, _ in q.sort):
         return None
     return LimitTied(q.limit, tuple(c for c, _ in q.sort), tuple(c for c, _ in q.sort if c in q.measures), rest)
 
 
-def _tied_rows(limited: LimitTied, order: list[exp.Ordered], merge: bool) -> list[exp.Expr]:
+def tied_rows(limited: LimitTied, order: list[exp.Ordered], merge: bool) -> list[exp.Expr]:
     """Per row of the answer: its rank by the columns of `sort` alone (`order`, after the merged row's flag; empty where they are, the rows a sort puts
     last), and how many rows are equal to it there."""
     same = [t.col(c) for c in [*([OTHER] if merge else []), *limited.sort]]

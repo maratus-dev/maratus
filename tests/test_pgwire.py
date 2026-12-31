@@ -189,6 +189,18 @@ def test_sql_three_valued_logic_is_kept(pg, con):
     same(got, by_hand(con, f"SELECT sum(o.amount) {ORDERS} WHERE c.country IN ('DE', 'FR') AND o.status LIKE 'ref%' AND k.channel IS NOT NULL"))
 
 
+def test_like_and_ilike(pg, con):
+    """% at the ends of a text, as written or whatever the case; after the escape a wildcard is a letter; what no filter says is refused with the reason."""
+    for cond in ("o.status LIKE '%fun%'", "o.status LIKE '%ed'", "o.status ILIKE '%FUN%'", "o.status LIKE '%FUN%'", "o.status ILIKE 'Ref%'", "o.status ILIKE 'REFUNDED'", "o.status LIKE 'refunded'", "c.country LIKE '%'",
+                 "o.status LIKE '%\\%%'", "o.status LIKE '%!_%' ESCAPE '!'"):
+        got = rows(pg, f"SELECT SUM(orders), COUNT(DISTINCT buyers) FROM shop WHERE {cond.split('.', 1)[1]}")
+        want = by_hand(con, f"SELECT count(*), count(DISTINCT o.customer_id) {ORDERS} WHERE {cond}" + (" ESCAPE '\\'" if "\\" in cond else ""))
+        assert [tuple(int(v or 0) for v in r) for r in got] == [tuple(int(v) for v in r) for r in want], cond
+    for cond, said in (("status LIKE 'r%d'", "no % inside"), ("status LIKE 'pai_'", "any one letter"), ("status NOT LIKE '%x%'", "NOT LIKE is not supported")):
+        with pytest.raises(Exception, match=said):
+            rows(pg, f"SELECT SUM(orders) FROM shop WHERE {cond}")
+
+
 def test_dates_of_calendar_keys_become_the_period(pg, con):
     """day >= ... AND day < ... is the period; month = ... a whole month; a month key by itself or date_trunc of the day."""
     got = rows(pg, "SELECT month, SUM(revenue) FROM shop WHERE day >= '2026-02-10' AND day < DATE '2026-03-05' GROUP BY month ORDER BY 1")
@@ -224,6 +236,14 @@ def test_formulas_having_order_limit(pg, con):
     want = by_hand(con, f"SELECT c.country, sum(o.amount) / count(*), sum(o.amount) / count(*) {ORDERS} GROUP BY 1 HAVING count(*) >= 300 "
                         "ORDER BY 2 DESC LIMIT 2 OFFSET 1")
     same(got, want)
+
+
+def test_the_ways_to_cut_the_rows(pg):
+    sql = "SELECT country, SUM(revenue) FROM shop GROUP BY 1 ORDER BY 2 DESC"
+    every = rows(pg, sql)
+    assert len(every) == 4 and rows(pg, sql + " LIMIT ALL") == every == rows(pg, sql + " LIMIT NULL OFFSET 0")
+    assert rows(pg, sql + " FETCH FIRST 2 ROWS ONLY") == every[:2] == rows(pg, sql + " LIMIT 2")
+    assert rows(pg, sql + " OFFSET 1 FETCH NEXT ROW ONLY") == every[1:2]
 
 
 def test_a_reference_with_modifiers_and_notes_as_notices(pg, con):
@@ -298,6 +318,15 @@ def test_transactions_and_errors_keep_the_connection(server):
     ("DELETE FROM shop", "25006", "only reads"),
     ("SELECT SUM(revenue) FROM shop WHERE day <> '2026-01-01'", "0A000", "one range of dates"),
     ("SELECT SUM(revenue) FROM shop, pg_class", "0A000", "not both"),
+    # clauses that were read past: a sample asked for and all of it counted, a row per country asked for and two given
+    ("SELECT SUM(revenue) FROM shop TABLESAMPLE SYSTEM (10)", "0A000", "TABLESAMPLE is not supported"),
+    ("SELECT DISTINCT ON (country) country, channel, SUM(revenue) FROM shop GROUP BY 1, 2", "0A000", "DISTINCT ON is not supported"),
+    ("SELECT SUM(DISTINCT revenue) FROM shop", "42803", "DISTINCT inside this aggregate"),
+    ("SELECT SUM(revenue) FROM shop WHERE day BETWEEN SYMMETRIC '2026-03-01' AND '2026-02-01'", "0A000", "BETWEEN SYMMETRIC is not supported"),
+    ("SELECT date_trunc('month', day, 'Asia/Tokyo'), SUM(revenue) FROM shop GROUP BY 1", "0A000", "a time zone in date_trunc"),
+    ("SELECT country, spend FROM shop AS s(spend, country)", "0A000", "new names for the columns"),
+    ("SELECT month::int, SUM(revenue) FROM shop GROUP BY 1", "0A000", "is not a column of the model's table"),
+    ("SELECT country, SUM(revenue) FROM shop GROUP BY 1 ORDER BY 2 DESC FETCH FIRST 1 ROWS WITH TIES", "0A000", "no WITH TIES"),
 ])
 def test_what_is_refused_says_why(pg, sql, code, text):
     with pytest.raises(psycopg.Error, match=text) as e:

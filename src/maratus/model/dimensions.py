@@ -3,11 +3,13 @@ chooses, and the Hierarchy of a role."""
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal, TypeAlias
 
 from ..formula import columns_in, qualify
-from .bin_labels import Labels, bin_pairs
+from .bin_labels import Labels, WidthLabels, bin_pairs
 from .facts import Fact
 from .peers import Peers
 from .quantile_bins import QuantileBins
@@ -69,6 +71,32 @@ class EvenBins:
     value below `first` is in the bin below it, minus infinity (as below the first of listed edges)."""
     width: int | float
     first: int | float | None = None
+
+
+NEAR = 5e-7                 # whole_numbers.py's: half of the last of the 6 places in which a whole number is told
+
+
+def edge_near(bins: Bins) -> float:
+    """How far below an edge a value is still read as on it, by the rule of whole_numbers.py: ten times 0.1 added up are 0.9999999999999999, and 0.3 / 0.1 is
+    2.9999999999999996. Half a millionth, and of bins narrower than 1 half a millionth of the narrowest: never a part of a wide bin, 99,999.99 is not 100,000."""
+    match bins:
+        case EvenBins(width, _):
+            return NEAR * min(1.0, width)
+        case QuantileBins() | ():
+            return 0.0
+        case edges:
+            sizes = [b - a for a, b in itertools.pairwise(edges)] or [abs(edges[0]) or 1.0]
+            return NEAR * min(1.0, *sizes)
+
+
+def in_tens(width: float, first: float | None) -> tuple[int, int, int] | None:
+    """(the width, the first edge, 1) times the power of 10 that makes all three whole; None for whole ones, and for those of more digits than a double holds."""
+    w, f = Decimal(repr(width)), Decimal(repr(first or 0))
+    places = max(0, *(-int(x.normalize().as_tuple().exponent) for x in (w, f)))
+    ten = 10 ** min(places, 16)
+    if places == 0 or max(ten, abs(w * ten), abs(f * ten)) >= 2 ** 40:
+        return None
+    return int(w * ten), int(f * ten), ten
 
 
 Bins = tuple[float, ...] | EvenBins | QuantileBins      # listed edges (() for no bins), one width, or edges computed from the data
@@ -167,17 +195,26 @@ class Dimension:
     @property
     def whole_bins(self) -> bool:
         """Whether its bins keep a whole number whole: edges (a width, its first edge) of whole numbers and no bin below."""
+        return self.whole_edges and not self.below or self.ranked
+
+    @property
+    def whole_edges(self) -> bool:
         if isinstance(self.bins, QuantileBins):
             return True
         edges = (self.bins.width, *([] if self.bins.first is None else [self.bins.first])) if isinstance(self.bins, EvenBins) else self.bins
-        return all(isinstance(b, int) for b in edges) and not self.below
+        return all(isinstance(b, int) for b in edges)
 
     @property
     def bin_labels(self) -> tuple[tuple[float, str], ...]:
-        """(value, label) of every bin, () without `labels`."""
+        """(value, label) of every bin of listed edges, () without `labels`."""
         if not self.labels or not isinstance(self.bins, tuple):
             return ()
         return bin_pairs(self.bins, self.labels, self.below)
+
+    @property
+    def width_labels(self) -> WidthLabels | None:
+        """How its bins of one width read; None without `labels` or with listed edges (bin_labels)."""
+        return WidthLabels(self.bins.width, self.bins.first, self.labels) if isinstance(self.bins, EvenBins) and isinstance(self.labels, str) else None
 
     @property
     def sql(self) -> str:
@@ -217,19 +254,29 @@ class Dimension:
 
     def _binned(self, v: str) -> str:
         """The lower edge of the bin the value v (SQL) falls in; below the first edge, minus infinity (it sorts first)."""
-        edge = repr if self.whole_bins else (lambda b: f"CAST({float(b)!r} AS DOUBLE)")
-        low = f"WHEN {v} < {edge(self.first_edge)} THEN CAST('-Infinity' AS DOUBLE) " if self.below else ""
+        def double(x: float) -> str:
+            return f"CAST({float(x)!r} AS DOUBLE)"
+        edge = repr if self.whole_bins else double
+        near = 0.0 if self.counted and self.whole_edges else edge_near(self.bins)      # a value this little below an edge is on it; a count is a whole number
+
+        def meets(b: float) -> str:
+            return edge(b) if not near else double(b - near)
+        first_edge = self.first_edge
+        low = f"WHEN {v} < {meets(first_edge)} THEN CAST('-Infinity' AS DOUBLE) " if self.below and first_edge is not None else ""
         match self.bins:
             case EvenBins(width, first):
                 start = f"{v} - {edge(first)}" if first is not None else v
-                k = f"floor(CAST({start} AS DOUBLE) / {edge(width)})"
-                at = f"CAST({k} AS BIGINT) * {width}" if self.whole_bins else f"{k} * {edge(width)}"
-                at = at if first is None else f"{edge(first)} + {at}"
+                k = f"floor({f'(CAST({start} AS DOUBLE) + {double(near)})' if near else f'CAST({start} AS DOUBLE)'} / {edge(width)})"
+                if (tens := in_tens(width, first)) is not None:         # 3 * 1 / 10, the double 0.3 a filter writes; 3 * 0.1 is 0.30000000000000004
+                    at = f"({double(tens[1])} + {k} * {double(tens[0])}) / {double(tens[2])}"
+                else:
+                    at = f"CAST({k} AS BIGINT) * {width}" if self.whole_bins else f"{k} * {edge(width)}"
+                    at = at if first is None else f"{edge(first)} + {at}"
                 return f"CASE {low}ELSE {at} END" if low else at
             case QuantileBins() | ():
                 return v
             case edges:
-                return "CASE " + " ".join(f"WHEN {v} >= {edge(b)} THEN {edge(b)}" for b in reversed(edges)) + (f" {low.strip()}" if low else "") + " END"
+                return "CASE " + " ".join(f"WHEN {v} >= {meets(b)} THEN {edge(b)}" for b in reversed(edges)) + (f" {low.strip()}" if low else "") + " END"
 
 
 NODE, DISTANCE, DEPTH, IS_LEAF = "__node", "__distance", "__depth", "__is_leaf"    # the columns a hierarchy's relation adds (hierarchy.py)

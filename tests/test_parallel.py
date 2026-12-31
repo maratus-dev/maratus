@@ -99,6 +99,26 @@ def test_a_nested_measure_reads_whole_periods_too(check):
              FROM (VALUES (DATE '2026-02-01'), (DATE '2026-03-01')) v(m) ORDER BY 1""")
 
 
+def test_beside_a_step_of_life_it_is_not_broken_down_by(check):
+    """What the refusal of whole periods alone by a step of life advises, by hand. Beside `orders`, whose rows the answer has (customers first seen on 4-17
+    February, by whole 30 days of life lived by as_of), one value per country: 4-17 February a week back is 28 January - 10 February, filled out to
+    whole weeks 26 January - 15 February. Without the step: the same values."""
+    whole = """(SELECT c.country, count(*) AS n FROM orders o LEFT JOIN customers c USING (customer_id)
+                WHERE o.order_date BETWEEN DATE '2026-01-26' AND DATE '2026-02-15' GROUP BY 1)"""
+    q = {"measures": ["orders@parallel(-1, week)@by(country)"], "as_of": "2026-04-30", "period": ["2026-02-04", "2026-02-17"]}
+    check({**q, "measures": ["orders", *q["measures"]], "by": ["country", "life_month"], "fill": False},
+          f"""SELECT a.country, s, k, n FROM (SELECT c.country, (o.order_date - c.first_order_date) // 30 AS s, count(*) AS k FROM orders o JOIN customers c USING (customer_id)
+                                          WHERE c.first_order_date BETWEEN DATE '2026-02-04' AND DATE '2026-02-17' GROUP BY 1, 2) a
+                               JOIN {whole} w ON w.country IS NOT DISTINCT FROM a.country WHERE s < 2 ORDER BY country, s""")
+    check({**q, "by": ["country"]}, f"SELECT * FROM {whole} ORDER BY 1")
+
+
+@pytest.mark.parametrize("ref", ["purchase.bought@total", "purchase.bought@by(country)", "purchase.bought@ignore(period)", "purchase.bought@share(month)", "purchase.bought@paid", "orders@shift(-1, month)@D7", "orders@shift(-1, month)@last(7, day)"])
+def test_what_the_refusals_advise_is_answered(engine, ref):
+    """What a funnel's step takes, and the shift advised for whole periods with a window."""
+    assert engine.compile({"measures": [ref], "by": ["month"], "as_of": AS_OF, "period": ["2026-01-01", "2026-03-31"]}).sql
+
+
 @pytest.mark.parametrize(("q", "message"), [
     ({"measures": ["orders@parallel(-1, month)"], "by": ["day"]}, "day is not whole months"),
     ({"measures": ["orders@parallel(-1, month)"], "by": ["week"]}, "week is not whole months"),
@@ -112,8 +132,17 @@ def test_a_nested_measure_reads_whole_periods_too(check):
     ({"measures": ["orders@parallel(-1, month)@delta(-1, month)"], "by": ["month"]}, "write the formula"),
     ({"measures": ["orders@parallel(-1, month)@D7"], "by": ["month"]}, "with a life window"),
     ({"measures": ["orders@parallel(-1, month)@last(7, day)"], "by": ["month"]}, "with a window over dates"),
+    # a measure that takes no shift either is told so, not advised one
+    ({"measures": ["purchase.bought@parallel(-1, month)@D7"], "by": ["month"]}, "^purchase.bought: a funnel's step takes filters, @total, @by, @ignore and @share.dimension.; not a life window"),
+    ({"measures": ["purchase_conversion@last(7, day)@parallel(-1, month)"], "by": ["month"]}, "^purchase.bought: a funnel's step takes filters"),
+    ({"measures": ["purchase.bought@parallel(-1, month)"], "by": ["month"]}, "^purchase.bought: a funnel's step takes filters"),
+    ({"measures": ["subscribers@D7@parallel(-1, month)"], "by": ["month"]}, "a shift does not move them"),
     ({"measures": ["orders@shift(-1, month)@parallel(-1, month)"], "by": ["month"]}, "already shifted"),
     ({"measures": ["buyers@parallel(-1, month)"], "by": ["life_week"]}, "by a step of life"),
+    # not broken down by the step, but its rows would be those of the measure that is
+    ({"measures": ["orders@parallel(-1, week)@by(country)"], "by": ["life_month"]}, "no measure of the answer is broken down by life_month, so its rows would be"),
+    ({"measures": ["aov@parallel(-1, week)@total"], "by": ["life_month", "country"]}, "no measure of the answer is broken down by every key of `by` .life_month, country."),
+    ({"measures": ["median_aov@parallel(-1, week)@by(country)"], "by": ["life_month"]}, "^median_aov@parallel.*add a measure that is .median_aov."),
     ({"measures": ["orders@parallel(-1, retail_month)"], "by": ["retail_month"]}, "retail calendar is not built"),
 ])
 def test_refused(engine, q, message):

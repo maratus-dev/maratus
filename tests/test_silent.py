@@ -117,7 +117,7 @@ def test_the_engine_looks_in_the_answers_own_statement(con):
     rows = engine._rows
     engine._rows = lambda sql, c=None, **kw: ("duckdb_tables()" in sql or looked.append(sql), rows(sql, c, **kw))[1]     # type: ignore[method-assign]          # the catalog aside (table_stamps.py)
     got = engine.run({"measures": ["revenue", "spend"], "filters": {"country": "de"}})
-    assert [n.code for n in got.notes] == ["NO_LINK", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING"], got.notes
+    assert [n.code for n in got.notes] == ["FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "NO_LINK"], got.notes
     assert len([sql for sql in looked if "lower(trim(" in sql.lower()]) == 1
     looked.clear()
     got = engine.run({"measures": ["revenue"], "filters": {"country": "FR"}})

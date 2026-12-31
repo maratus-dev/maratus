@@ -73,8 +73,8 @@ MUTATIONS: tuple[Mutation, ...] = (
       't.func("trunc", t.div(t.cast(d.days_t(day(), d.as_date_t(since)), "DOUBLE"), t.lit(7)))',
       "weeks on an axis truncated toward zero: days -6..-1 fall in week 0, not -1", (*CORE, "test_axes.py")),
     M("late_row_as_of_period", "cohorts", "builder/cohorts.py",
-      'test = t.or_(*(t.compare(self.key_day_t(j, t.col(f"k{j}", row_alias, quoted=False)), ">", self.d.date_t(last[j])) for j, _ in keys))',
-      'test = t.or_(*(t.compare(self.key_day_t(j, t.col(f"k{j}", row_alias, quoted=False)), ">=", self.d.date_t(last[j])) for j, _ in keys))',
+      'test = t.or_(*(t.compare(day, ">", self.d.date_t(end)) for day, end in starts))',
+      'test = t.or_(*(t.compare(day, ">=", self.d.date_t(end)) for day, end in starts))',
       "a row whose period starts on as_of treated as after as_of (empty, not 0)", (*CORE, "test_cohorts.py")),
     # --- an entity without an anchor (builder/cohorts.py, model/lives.py) ---
     M("entity_links_through_another", "cohorts", "model/tables.py",

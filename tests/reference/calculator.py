@@ -53,14 +53,29 @@ def _typed(v: Any) -> Any:
     return v
 
 
+def _to_places(node: exp.Expr, x: str) -> str:
+    """round, floor, ceil and trunc of a formula over x (SEMANTICS section 5, "Rounded values"): the digits x is written with as a decimal of six
+    places more than are asked for (a cast from the double itself multiplies in doubles), then DuckDB's own function of a decimal, which is exact. A value too large for such a decimal has no such places."""
+    n = node.args.get("decimals")
+    n = 0 if n is None else int(n.sql(dialect="duckdb"))
+    x, tens = f"CAST(({x}) AS DOUBLE)", 1
+    if n < 0:
+        x, tens, n = f"({x} / 1e{-n})", f"1e{-n}", 0
+    exact, fn = f"TRY_CAST(CAST({x} AS VARCHAR) AS DECIMAL(38, {n + 6}))", type(node).__name__.lower()
+    done = {"round": f"round({exact}, {n})", "trunc": f"CASE WHEN {exact} < 0 THEN -1 ELSE 1 END * floor(abs({exact}) * CAST(1{'0' * n} AS HUGEINT)) / 1e{n}"}.get(fn, f"{fn}({exact})")
+    return f"(coalesce(CAST({done} AS DOUBLE), {x}) * {tens} + 0)"
+
+
 @functools.lru_cache(maxsize=4096)
 def divided(expr: str) -> str:
     """A formula with `a / b`, `a // b` and `a % b` empty where b is 0 or empty (SEMANTICS section 3: as DAX's DIVIDE):
     every divisor written as nullif(b, 0). And power, sqrt, ln, exp empty outside their domain (the same section):
-    each written as a CASE that lists where it has a value."""
+    each written as a CASE that lists where it has a value. And round, floor, ceil and trunc by one rule (_to_places)."""
     def put(node: exp.Expr) -> exp.Expr:
         if isinstance(node, (exp.Div, exp.IntDiv, exp.Mod)):
             node.set("expression", exp.Nullif(this=node.expression.copy(), expression=exp.Literal.number(0)))
+        if isinstance(node, (exp.Round, exp.Floor, exp.Ceil, exp.Trunc)):
+            return sqlglot.parse_one(_to_places(node, node.this.copy().transform(put).sql(dialect="duckdb")), read="duckdb")
         if isinstance(node, (exp.Sqrt, exp.Ln, exp.Exp, exp.Pow)):
             for key in ("this", "expression"):          # those inside first: a node replaced is not visited again
                 if node.args.get(key) is not None:

@@ -280,6 +280,10 @@ class Trees:
             return t.func("list_contains", exp.Array(expressions=[t.fresh(v) for v in values]), x)
         return t.one_of(x, values)
 
+    def letters_t(self, x: Piece) -> exp.Expr:
+        """A column of texts as the functions of letters read it (contains, ends_with, lower): an enum of PostgreSQL or ClickHouse is none to them."""
+        return t.piece(x)
+
     # ---- values and aggregates
     def empty_t(self) -> exp.Expr:
         """The value of a measure that cannot be computed (no link to a dimension of the request)."""

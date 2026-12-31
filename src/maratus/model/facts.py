@@ -168,11 +168,17 @@ class Counter:
     name: str
     of: str                                         # SQL over the table: the reading
     reset: Reset
+    dated: bool = False                             # with the date of the reading before it (since), for a note of the gaps
 
     @property
     def fell(self) -> str:
         """The value of the row that is 1 where the reading is below the one before."""
         return f"{self.name}_fell"
+
+    @property
+    def since(self) -> str:
+        """The date of the reading before, on a row with one that grew since."""
+        return f"__since_{self.name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +264,7 @@ class Fact:
     dates: tuple[tuple[str, str], ...] = ()         # (name, column or SQL): other dates of a row a measure may follow (`date: refunded`)
     of: str | None = None                           # the fact whose rows these are, dated by another of its `dates` (orders__refunded)
     order_by: tuple[str, ...] = ()                  # ... and the columns that order an entity's rows for `previous` there (its date, time)
-    watermark: str | None = None                    # SQL, an aggregate over the table: the last day of its data (nothing known after it)
+    watermark: str | None = None                    # SQL, an aggregate over the table or a constant: the last day of its data (nothing known after it)
     zone: str = UTC                                 # the model's time zone, and the columns of the table that hold instants
     zoned: frozenset[str] = frozenset()             # (TIMESTAMP WITH TIME ZONE): `date` and `time` among them are read as local times
     own: tuple[RowZone, ...] = ()                   # the columns of the table on clocks of their own (`zone`), instants or not: in none of `zoned`
@@ -289,6 +295,7 @@ class Fact:
     stored_totals: tuple[StoredTotal, ...] = ()     # the rows of its table that are totals of the others, never added up with them (model/total_rows.py)
     needs_one: tuple[str, ...] = ()                 # columns whose values are rows of different kinds: a measure reads one value of each
     survey: tuple[Survey, ...] = ()                 # a survey's: the weights of its rows, each with its replicate weights (model/survey.py)
+    guests: int | None = None                       # its rows without an entity, by the data profile (noise_range.signed); None: not known
     nobodys: bool = False                           # `entity: null` is written: its rows are no entity's on purpose (undeclared.py)
 
     @property

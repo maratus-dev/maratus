@@ -137,9 +137,24 @@ def differing_t(model: Model, table: str, rows: str) -> Iterator[tuple[list[str]
     x, key = model.repeats[table], key_of(model, table)
     names = [c for c in _read(model, table) if c != key]
     for value in dict.fromkeys([*([f"{ROW}.{_named(str(key))}"] if x.own else []), *x.compared.values()]) if names else ():
-        flags = ", ".join(f"CASE WHEN {_alike(_named(c), c in x.booleans)} OR count({ROW}.{_named(c)}) = 0 THEN 0 ELSE 1 END AS __d{j}" for j, c in enumerate(names))
-        yield names, (f"SELECT {', '.join(f'sum(__d{j})' for j in range(len(names)))} FROM (SELECT {flags} FROM {rows} AS {ROW} WHERE {value} IS NOT NULL GROUP BY {value} "
-                      "HAVING count(*) > 1) AS __g")
+        yield names, f"SELECT {', '.join(f'sum(__d{j})' for j in range(len(names)))} FROM {_differing_keys(model, table, rows, value, names)} AS __g"
+
+
+def differing_rows_sql(model: Model, frm: str, joins: Iterable[Hop], columns: list[str], rel: Callable[[str], str]) -> str:
+    """How many rows of the table `frm` meet, by the last of `joins`, a key whose rows differ in each of the columns: once each, whatever repeats on the way."""
+    *way, last = joins
+    x = model.repeats[last.to]
+    value = x.compared.get((last.frm, last.column)) or x.compared.get(None) or f"{ROW}.{_named(last.key)}"
+    chain = "".join(f" LEFT JOIN {one_of_each(model, h, rel)} AS {h.to} ON {h.to}.{_named(h.key)} = {h.frm}.{_named(h.column)}" for h in way)
+    return (f"SELECT {', '.join(f'sum(__g.__d{j})' for j in range(len(columns)))} FROM {written_sql(model, frm, rel(frm))} AS {frm}{chain} "
+            f"JOIN {_differing_keys(model, last.to, rel(last.to), value, columns)} AS __g ON __g.__k = {last.frm}.{_named(last.column)}")
+
+
+def _differing_keys(model: Model, table: str, rows: str, value: str, columns: Iterable[str]) -> str:
+    """The keys there several times (`__k`), each with whether its rows differ in each of the columns (`__d0`, 1 or 0)."""
+    booleans = model.repeats[table].booleans
+    flags = ", ".join(f"CASE WHEN {_alike(_named(c), c in booleans)} OR count({ROW}.{_named(c)}) = 0 THEN 0 ELSE 1 END AS __d{j}" for j, c in enumerate(columns))
+    return f"(SELECT {value} AS __k, {flags} FROM {rows} AS {ROW} WHERE {value} IS NOT NULL GROUP BY {value} HAVING count(*) > 1)"
 
 
 def _alike(column: str, boolean: bool) -> str:

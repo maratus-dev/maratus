@@ -13,7 +13,7 @@ import duckdb
 import pytest
 
 from maratus import Engine, build
-from maratus.join_types import compared_as
+from maratus.join_types import column_types, compared_as
 from maratus.one_row import with_repeats
 
 SHOP = {"tables": {"stores": {"key": "id"}}, "facts": {"sales": {"table": "sales", "date": "day", "joins": {"stores": "store"}}},
@@ -70,6 +70,24 @@ def test_a_rounded_number_joins_two_whole_ones():
     assert Engine(build(SHOP), con=c).run(ASKED).rows == (("Moscow", 100, 1, False), ("Perm", 30, 1, False), (None, 130, 2, True))
 
 
+# --- two texts, compared otherwise than as they are written. The fact's column is NOCASE, the key's is not: 'a' and 'A' are two keys and both find the sale of 10.
+# Right: 15 of 2 sales; joined as they stand 25 of 3. Under NOCASE.NOACCENT the same of 'a' and 'Á', under NOACCENT alone 'a' and 'A' stay two and 'a' finds one.
+@pytest.mark.parametrize(("collation", "ids", "want"), [
+    ("nocase", "('a', 'X'), ('A', 'X'), ('b', 'Y')", {"X": (10, 1), "Y": (5, 1)}), ("NOCASE", "('a', 'X'), ('A', 'Z'), ('b', 'Y')", {None: (10, 1), "Y": (5, 1)}),
+    ("noaccent.nocase", "('a', 'X'), ('Á', 'X'), ('b', 'Y')", {"X": (10, 1), "Y": (5, 1)}), ("noaccent", "('a', 'X'), ('A', 'Z'), ('b', 'Y')", {"X": (10, 1), "Y": (5, 1)})])
+def test_a_column_that_ignores_case_joined_with_a_key_that_does_not(collation, ids, want):
+    c = duckdb.connect()
+    c.execute(f"""CREATE TABLE stores AS SELECT * FROM (VALUES {ids}) t(id, city); CREATE TABLE sales(store VARCHAR COLLATE {collation}, day DATE, amount INTEGER);
+                  INSERT INTO sales VALUES ('a', DATE '2026-01-05', 10), ('b', DATE '2026-01-06', 5); CREATE VIEW seen AS SELECT * FROM sales""")
+    for tables in ({}, {"sales": "seen", "stores": "(SELECT * FROM stores)"}):                 # a view and a query keep the collation, and no catalog tells of it
+        e = Engine(build(SHOP), tables, con=c)
+        r = e.run(ASKED)
+        assert {row[0]: row[1:3] for row in r.rows if not row[-1]} == want and r.rows[-1][1:3] == (15, 2)
+        assert _keys(r.notes) == ([] if collation == "noaccent" else ["KEY_READ_ONCE"]) and e.run(ASKED).rows == Engine(build(SHOP), tables, con=c, profile_seconds=0).run(ASKED).rows
+    c.execute("DELETE FROM stores WHERE id NOT IN ('a', 'b')")
+    assert Engine(build(SHOP), con=c).compile(ASKED).sql == Engine(build(SHOP), con=c, check_keys=False).compile(ASKED).sql          # nothing repeats: the plain statement
+
+
 # --- the entity: every column that names it is compared with every other
 PEOPLE = {"tables": {"customers": {}, "tags": {"bridge": "customer"}, "regions": {"key": "id"}},
           "entity": {"table": "customers", "key": "id", "anchor": "first_day", "joins": {"regions": "region"}},
@@ -112,6 +130,31 @@ def test_an_entity_is_one_however_its_columns_write_it(types):
         assert dict(r.rows) == want, (q, r.rows)
     if types[1:] == ("INTEGER", "VARCHAR"):
         assert "KEY_READ_ONCE" in _keys(e.run({"measures": ["revenue"], "by": ["plan"], "as_of": "2026-01-31"}).notes) and any("plans: 1 of the values of customer" in p for p in e.check().problems)
+
+
+@pytest.mark.parametrize("nocase", [x for x in itertools.product((False, True), repeat=3) if any(x)], ids=str)
+def test_an_entity_is_one_whatever_case_its_columns_ignore(nocase):
+    """The same people: customer a is 'A' in some rows of a table, and one column or another that names him is NOCASE."""
+    plain = _people("VARCHAR", "VARCHAR", "VARCHAR")
+    e = plain.execute
+    for t, column, ignores in (("customers", "id", nocase[0]), ("orders", "customer", nocase[1]), *((t, "customer", nocase[2]) for t in ("plans", "visits", "tags"))):
+        e(f"UPDATE {t} SET {column} = CASE {column} WHEN '1' THEN 'a' WHEN '01' THEN 'A' ELSE 'b' END")
+        if ignores:
+            e(f"ALTER TABLE {t} ALTER {column} TYPE VARCHAR COLLATE NOCASE")
+    for q, want in RIGHT:
+        r = Engine(build(PEOPLE), con=plain).run({**q, "as_of": "2026-01-31"})
+        assert dict(r.rows) == want, (q, r.rows)
+
+
+def test_a_text_beside_a_char_on_trino_and_types_sql_server_is_asked_for():
+    assert compared_as("varchar(10)", "char(3)", "trino") == "CHAR" and compared_as("char(3)", "varchar(10)", "trino") is None and compared_as("varchar(10)", "char(3)", "postgres") is None
+    m = with_repeats(build(SHOP), {}, [("stores", "id", "varchar"), ("stores", "city", "varchar")], "trino", [("stores", "id", "CHAR", False, "sales", "store", 1)])
+    sql = Engine(m, dialect="trino").compile(ASKED).sql
+    assert "GROUP BY RTRIM(__r.id)" in sql, sql
+    sent = []
+    found = column_types(build(SHOP), {("sales", "store"): "int"}, lambda t: f"(SELECT * FROM other.{t} WHERE city <> 'x')", lambda s: (sent.append(s), [("id", "varchar(10)")])[1], "mssql")
+    assert found == {("sales", "store"): "int", ("stores", "id"): "varchar(10)"} and len(sent) == 1
+    assert "sys.dm_exec_describe_first_result_set(N'SELECT __r.id FROM (SELECT * FROM other.stores WHERE city <> ''x'') AS __r', NULL, 0)" in sent[0]
 
 
 def test_what_each_database_converts():

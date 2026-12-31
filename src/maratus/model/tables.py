@@ -12,6 +12,7 @@ from typing import Any
 from ..formula import (
     FormulaError,
     dimensions_of,
+    field_of,
     fill,
     parse_reference,
     qualify,
@@ -22,6 +23,7 @@ from ..formula import (
 from ..renamed import value_now
 from .joined import through
 from .keys import MODEL_KEYS, _ident, _mapping
+from .last_day import check_one_day
 from .objects import DAY, DAY_READS, UNLINKED, Dimension, Entity, Fact, Freshness, Hop, Model, ModelError, Orphans, Unlinked
 from .reached import fills_empty, reached_by
 from .refs import ENDED_BY, ON, STATES, EndedBy, Read
@@ -303,7 +305,7 @@ def _day_read(name: str, expr: str | None, on: Read | None) -> None:
 
 
 def _watermark(name: str, v: dict[str, Any], table: str, start: str, default: bool) -> str | None:
-    """`watermark` of a fact: SQL of the last day of its data, an aggregate over its table, read in the statement (Rill's
+    """`watermark` of a fact: SQL of the last day of its data, an aggregate over its table or a constant (last_day.py), read in the statement (Rill's
     `watermark`, SQLBI's DatesWithSales per fact): `true` is the day of its latest row, `max` of `date` (of `from`);
     `"max(loaded_at) - INTERVAL 1 DAY"` says it. `default`: the model's `watermark`, for a fact that does not say."""
     what = f"fact {name}: watermark"
@@ -314,7 +316,7 @@ def _watermark(name: str, v: dict[str, Any], table: str, start: str, default: bo
         return f"max({start})"
     if not isinstance(value, str) or not value.strip():
         raise ModelError(f"{what}: true (the day of the fact's latest row) or SQL of an aggregate over {table}, "
-                         f"e.g. \"max(loaded_at) - INTERVAL 1 DAY\", got {value!r}")
+                         f"e.g. \"max(loaded_at) - INTERVAL 1 DAY\", or of a constant, \"DATE '2026-02-10'\", got {value!r}")
     text = value.strip()
     try:
         qualify(text, table)
@@ -322,6 +324,7 @@ def _watermark(name: str, v: dict[str, Any], table: str, start: str, default: bo
         raise ModelError(f"{what}: {e}") from e
     if dimensions_of(text):
         raise ModelError(f"{what}: reads {{{dimensions_of(text)[0]}}}; it reads columns of {table} only")
+    check_one_day(text, table, what)
     return text
 
 
@@ -450,7 +453,16 @@ def _own_table(text: str, table: str | None, what: str, fix: str) -> None:
     for other in tables_in(text):
         if other != table:
             raise ModelError(f"{what}: reads {other}.…, but an expression here reads only "
-                             f"{'its own table ' + table if table else 'columns of the fact'}; {fix.replace('{other}', other)}")
+                             f"{'its own table ' + table if table else 'columns of the fact'}; {fix.replace('{other}', other)}{_or_field(field_of(text, other, table))}")
+
+
+def _or_field(path: tuple[str, ...]) -> str:
+    """How to read `v.plan` where v is a column with fields: SQL writes it as a table's column, so the two cannot be told apart here."""
+    if len(path) < 2:
+        return ""
+    column, fields = path[0], ["'" + x.replace("'", "''") + "'" for x in path[1:]]
+    return (f"; where {column} is a column that has fields, write {column}{''.join(f'[{x}]' for x in fields)} (a STRUCT, MAP or VARIANT) "
+            f"or {'->'.join([column, *fields[:-1]])}->>{fields[-1]} (JSON)")
 
 
 PATH = "__"         # role__dimension: a dimension read through another role of its table (MetricFlow's entity__dimension)

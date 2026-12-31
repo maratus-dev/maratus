@@ -43,7 +43,8 @@ Power BI keep a row without a value, and as before (no answer changes); `unranke
 a word of its own now (it was `empty: false`, which says of a filter that a value is there). The answer cannot know whether such rows exist, so a note
 (`NOT_RANKED`) says, for every trimmed measure of a fact that is not the entity's own table (with `per`, of any fact),
 whether they are kept or left out; `check` counts them per fact ("how much it kept without ranking": the one place that
-reads the data). A cap leaves them as they are, with the same note.
+reads the data). A cap leaves them as they are, with the same note. Since 31 Dec 2026 `run` counts them in the statement it sends, among the rows the trimmed parts
+read, and leaves the note out where there are none (a fact in which the data profile counted no row without an entity is not counted again); the compiled statement alone still carries it as a rule.
 
 ## 3. `{as_of}` in a model's conditions
 

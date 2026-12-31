@@ -47,6 +47,8 @@ twenty; a plain count or a sum gains nothing (`bench/candidates.py`): it is for 
 
 ## A sample of the entities
 
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
+
 `"sample": 0.1` in a request reads one entity in ten, each with all of its rows, as Mixpanel's and Amplitude's sampled
 queries do: a cohort, a funnel, a retention or a count of buyers from the sample is the same measure over fewer customers,
 the same ones on every database. Sums, counts and distinct counts of the entity are scaled up and come with their 95 %
@@ -158,6 +160,8 @@ go against each other. Beside another measure it has none.
 
 The number of campaigns used, or of products bought, has an interval too: a customer's part in it is the number of values
 that no other customer has, for only those leave with it.
+
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
 
 For the measures the delta method cannot take, `"intervals": {"bootstrap": 200}` asks for the **Poisson
 bootstrap** (as A/B platforms at scale do it, Chamandy et al., Google, 2012): 200 replicates in the same statement, in

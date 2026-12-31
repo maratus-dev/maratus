@@ -18,6 +18,8 @@ from typing import Any
 
 import duckdb
 import pytest
+from reference import Data, Evaluator, Resolver
+from reference.nodes import instances
 
 from maratus import Engine, ModelError, build
 from maratus.data_gaps import FactDays, fact_days
@@ -172,6 +174,130 @@ def test_after_the_data_and_nested(con):
     assert [tuple(r[1:]) for r in rows] == [(None, None), (3, 6), (2, 4), (None, None), (1, 2)]
 
 
+# --- the days a window and a life read (`gaps: empty`)
+#   sales: 10 January 10, 20 January 20, 5 April 40, 10 April 5; nothing was loaded in February and March
+#   people: ann from 1 January (10 on her day 9, 20 on day 19), bob from 10 February, cid from 1 April (40 on his day 4, 5 on day 9)
+#   month      sales   last(1, month)   last(3, month)            D7 of the month's cohort
+#   January      30         30          30                        0: ann bought nothing in 1 to 7 January, but January has rows
+#   February      -          -          30: two months without    -: reads 1 February to 6 March (28 February + 6)
+#   March         -          -          30                        -: 1 March to 6 April has rows, and nobody came: no cohort
+#   April        45         45          45                        40
+SALES = """
+CREATE TABLE sales AS SELECT * FROM (VALUES (1, DATE '2026-01-10', 10), (1, DATE '2026-01-20', 20), (3, DATE '2026-04-05', 40), (3, DATE '2026-04-10', 5)) t(who, day, x);
+CREATE TABLE people AS SELECT * FROM (VALUES (1, DATE '2026-01-01', 'DE'), (2, DATE '2026-02-10', 'FR'), (3, DATE '2026-04-01', 'DE')) t(id, born, country);
+"""
+SALES_MODEL: dict[str, Any] = {
+    "name": "sales", "entity": {"table": "people", "key": "id", "anchor": "born"},
+    "facts": {"sales": {"table": "sales", "date": "day", "entity": "who", "gaps": "empty"}, "people": {"table": "people", "date": "born", "entity": "id"}},
+    "dimensions": {"country": {"table": "people"}},
+    "measures": {"x": {"fact": "sales", "agg": "sum", "expr": "x"}, "n": {"fact": "people", "agg": "count"}}}
+YEAR = [dt.date(2026, m, 1) for m in (1, 2, 3, 4)]
+
+
+def _sales(measures: list[str], by: list[str], more: str = "", **query: Any) -> list[tuple]:
+    """The rows of the engine, and that the reference gives the same."""
+    con = duckdb.connect()
+    con.execute(SALES + more)
+    m = build(SALES_MODEL)
+    request = {"measures": measures, "by": by, "as_of": "2026-04-30", **query}
+    rows = [tuple(r) for r in Engine(m, con=con).run(request).rows]
+    want = [tuple(r) for r in Evaluator(m, con, Data(m, con)).answer(request)]
+    assert sorted(rows, key=str) == sorted(want, key=str), "the reference differs"
+    return rows
+
+
+def test_a_window_is_empty_where_every_day_it_reads_is_in_a_gap():
+    """One month back from the end of February: no row was loaded, no 0. Three months back there are January's; and a window
+    reads the days before `period` too, so a period of the gap alone has them."""
+    whole = {"period": ["2026-01-01", "2026-04-30"]}
+    got = _sales(["x", "x@last(1, month)", "x@last(3, month)", "x@to_date(quarter)"], ["month"], **whole)
+    assert got == list(zip(YEAR, [30, None, None, 45], [30, None, None, 45], [30, 30, 30, 45], [30, 30, 30, 45]))
+    gap = {"period": ["2026-02-01", "2026-02-28"]}
+    assert _sales(["x", "x@last(28, day)", "x@last(60, day)"], [], **gap) == [(None, None, 30)]
+
+
+def test_a_window_of_a_group_without_rows_is_still_zero():
+    """France bought nothing in January, when sales were loaded: 0 there, and empty in February."""
+    got = _sales(["x@last(1, month)"], ["month", "country"], period=["2026-01-01", "2026-02-28"], filters={"country": ["DE", "FR"]})
+    assert {r for r in got if r[1] == "DE"} == {(YEAR[0], "DE", 30), (YEAR[1], "DE", None)}
+    assert _sales(["x@last(1, month)"], ["month"], period=["2026-01-01", "2026-02-28"], filters={"country": ["FR"]}) == [(YEAR[0], 0), (YEAR[1], None)]
+
+
+def test_a_shifted_window_reads_the_gap_of_the_days_it_shows():
+    got = _sales(["x@last(1, month)@shift(-1, month)", "x@last(1, month)@delta(-1, month)"], ["month"], period=["2026-01-01", "2026-04-30"])
+    assert got == list(zip(YEAR, [None, 30, None, None], [None, None, None, None]))
+
+
+def test_the_reference_reads_a_window_alike_in_any_order_of_the_rows():
+    """The rows of an answer come out of a set, in an order that hashing decides. The row without a date came first on some days, its rows were looked up by the
+    moved dates and kept, and the window of another row, a month back over the rows' own dates, read those: nothing for February, whose window is January."""
+    con = duckdb.connect()
+    con.execute(SALES + "INSERT INTO sales VALUES (1, NULL, 1000)")
+    m = build(SALES_MODEL)
+    ev = Evaluator(m, con, Data(m, con))
+    ev.answer({"measures": ["x@last(1, month)@shift(-1, month)"], "by": ["month"], "as_of": "2026-06-30"})
+    (i,) = instances(Resolver(m, as_of=ev.as_of).ref("x@last(1, month)@shift(-1, month)"))
+    rows = {(None,): 0, (YEAR[1],): 30, (YEAR[2],): 0, (dt.date(2026, 5, 1),): 45}         # February reads January, March February, May April
+    for order in (list(rows), list(reversed(rows))):
+        ev.memo = {}
+        assert dict(zip(order, ev.windowed(i, order))) == rows, order
+
+
+def test_a_life_window_is_empty_where_every_day_it_reads_is_in_a_gap():
+    """February's cohort reads 1 February to 6 March: nothing was loaded, and 0 would say that bob did not buy. Its first 60 days reach 10 April and more."""
+    got = _sales(["n", "x@D7", "x@life(0, 40)"], ["cohort_month"], as_of="2026-06-30")
+    assert got == [(YEAR[0], 1, 0, 30), (YEAR[1], 1, None, 0), (YEAR[3], 1, 40, 45)]
+    assert _sales(["x@D7"], [], cohort=["2026-02-01", "2026-02-28"]) == [(None,)]
+    assert _sales(["x@D7"], ["month"], period=["2026-02-01", "2026-02-28"]) == [(YEAR[1], None)]
+
+
+def test_a_life_from_another_anchor_reads_the_days_of_its_own_cohorts():
+    """By the sign-up, a month before the birth here: ann's D7 is 1 to 7 December, before the first sale: empty, and so is a row that no cohort has."""
+    raw = {**SALES_MODEL, "entity": {**SALES_MODEL["entity"], "anchors": {"signup": "signed"}}}
+    con = duckdb.connect()
+    con.execute(SALES + "ALTER TABLE people ADD COLUMN signed DATE; UPDATE people SET signed = born - INTERVAL 31 DAY")
+    m = build(raw)
+    request = {"measures": ["n", "x@D7@anchor(signup)", "x@life(0, 40)@anchor(signup)"], "by": ["month"], "period": ["2025-12-01", "2026-04-30"], "as_of": "2026-06-30"}
+    rows = [tuple(r) for r in Engine(m, con=con).run(request).rows]
+    assert rows == [tuple(r) for r in Evaluator(m, con, Data(m, con)).answer(request)]
+    # December reads 1 December to 6 January and to 9 February; January (bob) to 6 February, with January's sales; February has no cohort; March (cid, from the 1st) reads to 6 April and to 10 May: his day 40 is 10 April
+    assert [r[2:] for r in rows] == [(None, 10), (0, 0), (None, 0), (0, 45), (0, 0)]
+
+
+def test_a_step_of_life_is_empty_where_every_day_it_reads_is_in_a_gap():
+    """The February cohort's weeks: week 0 ends on 6 March, week 4 (days 28 to 34) reads 1 March to 3 April, week 6 (42 to 48) 15 March to 17 April, where
+    sales were loaded: a true 0. A sale of ann on 7 April, in her week 13, makes the weeks up to it rows."""
+    rows = _sales(["n", "x"], ["cohort_month", "life_week"], "INSERT INTO sales VALUES (1, DATE '2026-04-07', 7)", cohort=["2026-01-01", "2026-02-28"], as_of="2026-06-30")
+    got = {(month.month, week): x for month, week, _, x in rows}
+    assert (got[1, 1], got[1, 2]) == (10, 20) and got[2, 0] is None and got[2, 4] is None and got[2, 6] == 0 and got[2, 13] is None        # 3 May to 5 June
+
+
+@pytest.mark.parametrize("measure, by, period, said", [
+    ("x@delta(-1, month)", [], ["2026-04-01", "2026-04-30"], "in the month 2026-03 ("),                        # 45 more than in March: there is no March
+    ("x@last(3, month)", ["month"], ["2026-04-01", "2026-04-30"], "in the months 2026-02 to 2026-03 ("),
+    ("x@to_date(quarter)", [], ["2026-03-01", "2026-03-31"], "in the month 2026-02 ("),
+    ("x@shift(-1, year)", ["month"], ["2026-01-01", "2026-01-31"], "in the month 2025-01 ("),                 # before the data starts
+    ("x@D30", ["cohort_month"], ["2026-01-15", "2026-01-31"], "in the days 2026-02-01 to 2026-03-01 ("),
+    ("x@last(3, day)", ["month"], ["2026-04-01", "2026-04-30"], None),                                         # its days are April's
+    ("x@delta(-1, month)", [], ["2026-05-01", "2026-05-31"], None),                                            # April has rows
+    ("x@shift(-1, month)@ignore(period)", [], ["2026-04-01", "2026-04-30"], None)])
+def test_a_gap_read_outside_the_period_is_named(measure, by, period, said):
+    """The period has no gap, and what it is compared with or adds up is one: the growth of April over a month nobody loaded."""
+    con = duckdb.connect()
+    con.execute(SALES)
+    raw = {**SALES_MODEL, "facts": {**SALES_MODEL["facts"], "sales": {k: v for k, v in SALES_MODEL["facts"]["sales"].items() if k != "gaps"}}}
+    told = [n for n in _gaps(Engine(build(raw), con=con).run({"measures": [measure], "by": by, "period": period, "as_of": "2026-06-30"}).notes) if "outside the request's `period`" in n]
+    assert len(told) == (said is not None) and (said is None or said in told[0]), told
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_the_days_of_a_window_in_every_dialect(dialect):
+    engine = Engine(build(SALES_MODEL), dialect=dialect)
+    for query in ({"measures": ["x@last(1, month)"], "by": ["month", "country"], "period": ["2026-01-01", "2026-04-30"]}, {"measures": ["x@D7@shift(-1, month)"], "by": ["cohort_month"]},
+                  {"measures": ["x"], "by": ["cohort_month", "life_week"]}, {"measures": ["x@D7@last(2, week)"]}):
+        assert "in_sales_0" in engine.compile({"as_of": AS_OF, **query}).sql
+
+
 @pytest.mark.parametrize("dialect", list(DIALECTS))
 def test_every_dialect(dialect):
     engine = Engine(build(model(gaps="empty")), dialect=dialect)
@@ -297,3 +423,45 @@ def test_a_snapshot_that_is_missing_is_a_gap():
     ends = ["2025-01-31", "2025-02-28", "2025-03-31", "2025-05-31", "2025-06-30", "2025-07-31", "2025-08-31", "2025-09-30"]
     said = _snapshots(*ends)(period=["2025-01-01", "2025-09-30"], by=["month"])
     assert set(said) == {"DATA_GAP"} and "in the month 2025-04 (by" in said["DATA_GAP"]
+
+
+# --- a level kept on regular dates, shorter apart than a month
+def _level(days: list[dt.date], query: dict[str, Any], **fact: Any) -> tuple[list[Any], list[str]]:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE stock (day DATE, n INTEGER)")
+    con.executemany("INSERT INTO stock VALUES (?, 10)", [[d] for d in days])
+    raw = {"name": "x", "facts": {"stock": {"table": "stock", "date": "day", **fact}}, "measures": {"level": {"fact": "stock", "agg": "sum", "expr": "n", "kind": "stock"}}}
+    r = Engine(build(raw), con=con).run({"measures": ["level"], "as_of": "2026-04-30", **query})
+    return [x[-1] for x in r.rows], _gaps(r.notes)
+
+
+MONDAY = dt.date(2026, 1, 5)
+TEN_DAYS = {"by": ["day"], "period": ["2026-01-05", "2026-01-13"]}
+
+
+@pytest.mark.parametrize("step, shown, stands", [(7, [10, 0, 0, 0, 0, 0, 0, 10, 0], "`grain: week`"), (2, [10, 0, 10, 0, 10, 0, 10, 0, 10], ""), (3, [10, 0, 0, 10, 0, 0, 10, 0, 0], "")])
+def test_a_level_kept_on_regular_dates_is_not_0_between_them(step, shown, stands):
+    """10 pieces counted each Monday (each other day): the stock was never 0. Said once; empty where the fact says so."""
+    days = [MONDAY + dt.timedelta(days=step * n) for n in range(12)]
+    values, (said,) = _level(days, TEN_DAYS)
+    assert values == shown and f"about {step} days apart" in said and "0 in the days between them" in said and stands in said and ("grain:" in said) == bool(stands)
+    values, (said,) = _level(days, TEN_DAYS, gaps="empty")
+    assert values == [v or None for v in shown] and "its measures are empty in the days between them (gaps: empty)" in said
+    assert _level(days, {"by": ["day"], "period": ["2026-01-05", "2026-01-05"]}) == ([10], [])
+
+
+def test_the_days_after_the_last_regular_date_are_said_too():
+    """The last count is of 23 March, the next of 30 March: on 24 March nothing is late, and the stock is still not 0."""
+    values, (said,) = _level([MONDAY + dt.timedelta(days=7 * n) for n in range(12)], {"by": ["day"], "period": ["2026-03-24", "2026-03-25"]})
+    assert values == [0, 0] and "0 in the days between them" in said
+
+
+def test_a_level_on_a_closed_sunday_is_told_and_a_flow_is_not():
+    days = [MONDAY + dt.timedelta(days=n) for n in range(90) if (MONDAY + dt.timedelta(days=n)).isoweekday() < 6]
+    values, (said,) = _level(days, TEN_DAYS)
+    assert values == [10] * 5 + [0, 0, 10, 10] and "in the days 2026-01-10 to 2026-01-11" in said
+    con = duckdb.connect()
+    con.execute("CREATE TABLE log (day DATE)")
+    con.executemany("INSERT INTO log VALUES (?)", [[d] for d in days])
+    raw = {"name": "x", "facts": {"log": {"table": "log", "date": "day"}}, "measures": {"n": {"fact": "log", "agg": "count"}}}
+    assert _gaps(Engine(build(raw), con=con).run({"measures": ["n"], "as_of": "2026-04-30", **TEN_DAYS}).notes) == []

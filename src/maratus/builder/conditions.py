@@ -16,7 +16,7 @@ from ..model import (
     LIFECYCLE,
     lived_day,
 )
-from ..resolve import Inst
+from ..resolve import Inst, _show
 from ..savings import saves
 from .around import EVENT_DAY
 from .core import _Core
@@ -181,14 +181,12 @@ class _Conditions(_Core):
         """Why a measure shifted by whole periods (parallel(n, unit)) cannot be read by the request's keys (None: it can):
         each row reads the whole periods its days move to, which the moved rows give only where every period of a
         calendar key is whole units (a quarter of months, not a week of months: refused), and not by a step of life
-        or as a funnel's step (not built)."""
+        (not built). A funnel's step takes no shift at all (resolve_base)."""
         if not i.shift or not i.shift.whole:
             return None
         n, unit, word = i.shift.n, i.shift.unit, f"parallel({i.shift.n}, {i.shift.unit})"
         if steps := [self.by[j].name for j in self.life_keys(i)]:
             return f"{word} by a step of life ({', '.join(steps)}) is not built; shift({n}, {unit}) moves the days as they are"
-        if self.funnel_of(i):
-            return f"{word} on a funnel's step is not built; shift({n}, {unit}) moves its starts"
         if fine := [k.name for k in self.by if k.kind == "clock"]:
             return f"{word} reads the whole {unit}s a row's days move to, and {', '.join(fine)} is a part of a day: break it down by {unit} or use shift({n}, {unit})"
         # every calendar key of the request, kept or not (@total): a trim's ranking and the rows of a measure under @total read them
@@ -197,6 +195,20 @@ class _Conditions(_Core):
                     f"(each of its rows would read the whole {unit} around it): break it down by {unit} or a longer period, or use "
                     f"shift({n}, {unit})")
         return None
+
+    def rows_refused(self, s: Inst, i: Inst) -> str | None:
+        """Why the rows of an answer whose measures make none cannot be those of `s`, the instance `i` asked for without its @total, @by and @ignore
+        (SEMANTICS section 5): whole periods by a step of life, which `i` itself is not broken down by. None: they can, or another refusal says why not."""
+        steps = [self.by[j].name for j in self.life_keys(s)]
+        if not s.shift or not s.shift.whole or not steps or self.lifeless(s) or self.parallel_refused(i):
+            return None
+        if not any(f.entity for f in self.facts_of(s)) if self.nest(s) else self.missing(s)[1]:       # no link to the step: no rows, said by a note
+            return None
+        names, keys = ", ".join(steps), ", ".join(k.name for k in self.by)
+        broken = f"every key of `by` ({keys})" if len(self.by) > 1 else keys
+        shown = _show(s)
+        return (f"no measure of the answer is broken down by {broken}, so its rows would be those of {shown}, and whole periods by a step of life ({names}) "
+                f"are not built: add a measure that is ({shown.split('@')[0]}), or leave {names} out of `by`")
 
     def moved_to_known(self, i: Inst) -> bool:
         """Whether the instance is counted on its rows' days moved by a shift, read up to as_of (DAX's DATEADD over the

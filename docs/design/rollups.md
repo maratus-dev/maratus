@@ -87,7 +87,8 @@ table's key (decisions 15 and 16).
    comment (`COMMENT ON TABLE`, ClickHouse `ALTER TABLE ... MODIFY COMMENT`; dbt: a `post_hook`); the engine reads the
    comments of all rollup tables in one query of the catalog (`duckdb_tables()`, `pg_class`, `system.tables`) and the
    column `__as_of` of a table without one, as before. `Engine(rollups={...})` gives the days when an orchestrator
-   (dbt) knows them. One query per call instead of one per rollup; still no state between calls.
+   (dbt) knows them. One query per call instead of one per rollup; still no state between calls. Now it names the keys
+   the rollup was built by too (safe-join.md, "A statement kept").
 13. **Suggestions from a log** (`suggest_rollups`, `python -m maratus suggest-rollups MODEL LOG`): each
    logged request is resolved as the compiler resolves it; for each base measure in its context a rollup can hold, the
    dimensions it is broken down or cut by, the anchor day if it reads it, and the coarsest grain `misfit` (the

@@ -66,13 +66,18 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from . import Engine, ModelError, QueryError, Reconciliation, Report, SpineTable, answer_schema, load_profile, model_diff, save_profile
+from . import Engine, ModelError, QueryError, Reconciliation, Report, SpineTable, answer_schema, load_profile, model_diff, plugged, save_profile
 from .console import escaping
 from .data_profile import describe as describe_profile
+from .quack import opened
 from .reconcile import chosen as is_chosen
 from .reconcile import lines, texts
 from .tree import BRANCHES, DEPTH
 
+COMMANDS = ("check", "reconcile", "invariants", "contracts", "mcp", "skill", "schema", "model-schema", "describe", "profile", "nearest", "define", "materialize", "pack", "rollup-sql",
+            "suggest-rollups", "model-diff", "rows", "change-by", "difference", "difference-rows", "difference-sql", "mix-rate", "drivers", "drivers-tree",
+            "revision", "revision-drivers", "features", "series", "serve")
+WITH_HELP = ("demo", "draft", "dbt", "osi")          # each reads its own arguments
 DIALECTS = ("duckdb", "postgres", "pg_duckdb", "clickhouse", "mssql", "trino", "oracle")
 
 HELD = re.compile(r'(?P<file>"[^"]+").*?(?:File is already open in|Conflicting lock is held in)\s*(?:(?P<who>[^\n]+?) \(PID (?P<pid>\d+)\))?', re.DOTALL)     # DuckDB's words on Windows, elsewhere
@@ -104,7 +109,11 @@ def _run(argv: list[str] | None) -> int:
             return _dbt(args[1:])
         if args[:1] == ["demo"]:
             return _demo(args[1:])
-        return _osi(args[1:]) if args[:1] == ["osi"] else _main(argv)
+        if args[:1] == ["osi"]:
+            return _osi(args[1:])
+        if args and args[0] not in COMMANDS and (theirs := plugged.offered().get(args[0])):
+            return plugged.run(theirs, args[1:])
+        return _main(argv)
     except (ModelError, QueryError, OsiError, DbtError) as e:
         print(f"{'model' if isinstance(e, ModelError) else 'document' if isinstance(e, OsiError) else 'manifest' if isinstance(e, DbtError) else 'request'} error: {e}", file=sys.stderr)
         return 2
@@ -199,15 +208,13 @@ def _history(spec: str, database: str, since: str | None, limit: int) -> tuple[l
     the queries read, and the log's dialect."""
     import datetime as dt
 
-    import duckdb
-
     from .drafts import read_history
     from .drafts.history import SOURCES
     source, _, where = spec.partition("=")
     if source not in SOURCES:
         raise ValueError(f"--history {spec}: SOURCE is one of {', '.join(SOURCES)}")
     day = dt.date.fromisoformat(since) if since else None
-    tables = duckdb.connect(database, read_only=True)
+    tables = opened(database)
     log = read_history(tables if source == "duckdb" else _history_connection(source, where), source, since=day, limit=limit)
     return log, tables, HISTORY_DIALECTS[source]
 
@@ -279,13 +286,16 @@ def _osi(argv: list[str]) -> int:
     return 1 if a.action == "import" and a.strict and notes else 0
 
 
+def _asks_help(argv: list[str] | None) -> bool:
+    return not {"-h", "--help"}.isdisjoint(sys.argv[1:] if argv is None else argv)
+
+
 def _main(argv: list[str] | None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m maratus", usage="%(prog)s COMMAND [MODEL] [DATABASE] [options]", description=START, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["check", "reconcile", "invariants", "contracts", "mcp", "skill", "schema", "model-schema", "describe", "profile", "nearest", "define", "materialize", "pack", "rollup-sql",
-                                       "suggest-rollups", "model-diff", "rows", "change-by", "difference", "difference-rows", "difference-sql", "mix-rate", "drivers", "drivers-tree",
-                                       "revision", "revision-drivers", "features", "series", "serve"])
+    ap = argparse.ArgumentParser(prog="python -m maratus", usage="%(prog)s COMMAND [MODEL] [DATABASE] [options]", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 description=START + (plugged.told((*COMMANDS, *WITH_HELP)) if _asks_help(argv) else ""))
+    ap.add_argument("command", choices=COMMANDS)
     ap.add_argument("model", nargs="?", help="the model's YAML file (every command but model-schema and skill)")
-    ap.add_argument("database", nargs="?", help="a DuckDB file, opened read-only (for writing by materialize when it makes views or tables); "
+    ap.add_argument("database", nargs="?", help="a DuckDB file, opened read-only (for writing by materialize when it makes views or tables), or a DuckDB server, quack:HOST:PORT; "
                                                 "rollup-sql: the rollup's name; suggest-rollups: the log of requests, JSON Lines")
     ap.add_argument("--only", action="append", help="reconcile, invariants, contracts, materialize: the controls (checks, saved requests) whose name contains "
                                                     "this text; several texts separated by commas, or --only given again: any of them")
@@ -649,8 +659,7 @@ def _profile(a: argparse.Namespace) -> int:
     if a.database is None:
         print("profile needs DATABASE: the DuckDB file the checks read")
         return 2
-    import duckdb
-    con = duckdb.connect(a.database, read_only=True)
+    con = opened(a.database)
     try:
         engine = Engine.from_file(a.model, con=con, check_keys=False)
         previous = load_profile(a.out) if a.out and Path(a.out).exists() else None
@@ -675,8 +684,7 @@ def _materialize(a: argparse.Namespace) -> int:
     if a.database is None:
         print("materialize needs DATABASE: the DuckDB file the requests read (and where views and tables go)")
         return 2
-    import duckdb
-    con = duckdb.connect(a.database, read_only=all(s.kind in ("xlsx", "parquet") for s in chosen))
+    con = opened(a.database, read_only=all(s.kind in ("xlsx", "parquet") for s in chosen))
     if a.out:
         Path(a.out).mkdir(parents=True, exist_ok=True)
     try:

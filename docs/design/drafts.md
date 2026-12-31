@@ -155,12 +155,11 @@ reference is what the analyst ran.
   `having` need not be in `measures`); that one is the measure its author gives the same aggregate elsewhere (alice's
   `HAVING count(*) >= 1000` is `orders_alice`), else one named from its parts. Two conditions on one measure are read
   when they bound it from both sides; `OR` is not read (the request's `having` holds all its conditions).
-- **`ORDER BY`**: its first item, a selected column (by position, alias or expression), is the request's `sort` with its
-  direction. Rows are compared by their keys, so without `LIMIT` it changes no number.
+- **`ORDER BY`**: its items, selected columns (by position, alias or expression), are the request's `sort` with their
+  directions, up to one the query does not select. Rows are compared by their keys, so without `LIMIT` it changes no number.
 - **`LIMIT n`** (`FETCH FIRST n ROWS ONLY`, `TOP n`) is the request's `limit`, read only after an `ORDER BY` of a
-  selected column (otherwise which rows are kept is the database's choice) and up to the request's 100 000 rows; with
-  more than one `ORDER BY` column the request sorts by the first, and a note says rows tied on it at the limit may be cut
-  otherwise. `OFFSET`, `WITH TIES` and `PERCENT` are not read.
+  selected column (otherwise which rows are kept is the database's choice) and up to the request's 100 000 rows; where
+  `ORDER BY` goes on with a column the query does not select, a note says rows tied on the ones before it may be cut otherwise. `OFFSET`, `WITH TIES` and `PERCENT` are not read.
 
 ## Window functions
 
@@ -417,6 +416,23 @@ one they mean; a person answers better with the numbers in front of them.
 Choices: which variants (recommended, built: the rules and the dates, what the query and the table
 show; a guess from column names was rejected), and the whole period rather than each row of `by` (built: one number
 per variant to compare; a breakdown is a request away).
+
+## What is easily missed
+
+SQL that runs and gives a number its reader may not expect is named in the report ("Easily missed in the queries") and in
+the note of `difference_sql`, with the rows it is true of, counted in the data (`drafts/missed.py`); where there are none,
+nothing is said. Whether it was meant, only the author knows: the draft counts as the query does.
+
+- A `LEFT JOIN` whose rows without a match are all left out later, by `WHERE` on the joined table or by an inner join on
+  one of its columns: it counts as an `INNER JOIN`. `... OR c.country IS NULL` and `c.id IS NULL` keep them, and are not named.
+- `count(column)` over a column with empty values, where rows may be meant. Not where the query gives `count(*)` too, not `count(CASE ...)`, which
+  says itself what it counts, nor the count of a left-joined table's column, the right way to count its rows; there `count(*)` is named, one for each row
+  without a match.
+- `sum(DISTINCT x)` and `avg(DISTINCT x)` where two rows have one value, and a `SELECT DISTINCT` in a view that is summed
+  over where it takes rows out. `count(DISTINCT x)` is a count of its own and not named.
+
+A query the draft refuses is looked at too (`sum(DISTINCT x)` always is refused). It must pass the reader's list, its
+DISTINCTs aside, before a count of it runs, and a join without an equality of columns is never run. `count(1)` is `count(*)`.
 
 ## Controls
 

@@ -26,7 +26,7 @@ engine.show({"measures": ["purchase.viewed", "purchase.carted", "purchase.bought
   view and the channel of that view's campaign. Filters cut every step (`country: DE`: German customers' events only).
 - `period` picks the starts; the next steps may come after it. A start whose window is not over by `as_of` is not
   counted yet, so the last day does not look like a drop in conversion.
-- `per: session` counts sessions instead of customers. A step takes filters, `@total`, `@ignore` and `@share`;
+- `per: session` counts sessions instead of customers. A step takes filters, `@total`, `@by`, `@ignore` and `@share(dimension)`;
   `@ignore(period)` counts every start up to `as_of`.
 - On a fact of intervals the steps are its rows when they start: a pro subscription, then a basic one within 60 days.
 - `hold: product` keeps one product through the steps (Mixpanel's "hold property constant", MetricFlow's

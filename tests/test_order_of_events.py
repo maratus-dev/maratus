@@ -101,6 +101,32 @@ def test_a_row_that_holds_until_the_next_one_reads_the_same_order(log):
 
 # --- values of the rows around a row, as dimensions; the number of a row within its key ----------------------------------
 
+def test_a_row_without_a_key_ends_no_row_and_is_ended_by_none(con, backend):
+    """Two rows without a value of `k`, of 5 and 7, and two of key 1, 10 until 5 January and 20 after it. On the 10th three rows hold 32; when a row of nobody ends another's,
+    two hold 27. Customer 1 has both rows of nobody: on the 4th two are in force and the later one is read."""
+    con.execute("CREATE OR REPLACE TABLE oe_people AS SELECT * FROM (VALUES (1), (2)) p(id)")
+    con.execute("CREATE OR REPLACE TABLE oe_holds AS SELECT * FROM (VALUES (1, NULL, DATE '2026-01-01', 5), (1, NULL, DATE '2026-01-03', 7), "
+                "(2, 1, DATE '2026-01-02', 10), (2, 1, DATE '2026-01-05', 20)) h(person, k, since, v)")
+    con.execute("CREATE OR REPLACE TABLE oe_bought AS SELECT * FROM (VALUES (1, DATE '2026-01-02'), (1, DATE '2026-01-04'), (2, DATE '2026-01-04')) b(person, day)")
+    raw = {"name": "nobody", "entity": {"table": "oe_people", "key": "id"},
+           "facts": {"holds": {"table": "oe_holds", "from": "since", "until_next": "k", "entity": "person"}, "bought": {"table": "oe_bought", "date": "day", "entity": "person"}},
+           "dimensions": {"value_now": {"fact": "holds", "expr": "v"}, "at_once": {"fact": "holds", "agg": "count"}},
+           "measures": {"rows_held": {"fact": "holds", "agg": "count"}, "held": {"fact": "holds", "agg": "sum", "expr": "v"}, "ended": {"fact": "holds", "agg": "count", "read": "ended"},
+                        "days_held": {"fact": "holds", "agg": "sum", "read": "duration", "unit": "days"}, "bought": {"fact": "bought", "agg": "count"}}}
+    model, tables = build(raw), backend.load(["oe_people", "oe_holds", "oe_bought"])
+    engine = Engine(model, tables, dialect=backend.name)
+
+    def both(q: dict) -> list[tuple]:
+        q = {"period": ["2026-01-01", "2026-01-10"], "as_of": "2026-01-31", **q}
+        got = [tuple(r) for r in backend.query(engine.compile(q).sql)]
+        assert sorted(got, key=str) == sorted((tuple(r) for r in Evaluator(model, con, Data(model, con)).answer(q)), key=str)
+        return got
+    assert both({"measures": ["rows_held", "held", "ended", "days_held"]}) == [(3, 32, 1, 10 + 8 + 3 + 6)]
+    assert sorted(both({"measures": ["bought"], "by": ["value_now", "at_once"]})) == [(5, 1, 1), (7, 2, 1), (10, 1, 1)]
+    con.execute("INSERT INTO oe_holds VALUES (2, NULL, DATE '2026-01-03', 1)")                  # two of nobody start at one moment, and neither ends the other
+    assert not [n for n in Engine(model, con=con).check().notes if "same moment" in n]
+
+
 def test_the_steps_from_group_to_group(log):
     """Along a b c d e: desk to net, net to desk, desk to none, none to db; along h f g: db to net, net to app. A filter takes steps, it
     makes none: from net alone are two, whatever the filter leaves of the rows before."""

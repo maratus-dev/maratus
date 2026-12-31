@@ -242,7 +242,7 @@ DE        190.00            3     false
 ```
 
 - `filters` take a list of values, or a mapping: `{"not": [...]}` (rows without a value are **kept**, unlike SQL's `<>`;
-  add `"empty": false` to drop them), `{"between": [10, 100]}`, `{"gt": 500}`, `{"starts_with": "Un"}`; `or` and `and`
+  add `"empty": false` to drop them), `{"between": [10, 100]}`, `{"gt": 500}`, `{"contains": "un"}`; `or` and `and`
   join conditions over several dimensions.
 - `totals` adds the request without `by`, computed again and not added up, so distinct counts and ratios are right in
   it. `subtotals` does the same level by level. `having` keeps the rows where a measure's value holds.
@@ -319,7 +319,7 @@ cohort_month  life_month  retention    arpu
 2026-01-01             1       0.00    0.00
 2026-01-01             2       0.50  250.00
 2026-03-01             0       1.00   40.00
-note: buyers, revenue by life_month: the data of orders ends on 2026-03-29 (the day of its latest row, by the data profile), before as_of (2026-04-30): the steps of a cohort that reach past 2026-03-29 are 0 or not final because their days are not loaded, not because nothing happened; `as_of: data` shows only the steps the data holds whole
+note: buyers, revenue by life_month: 0 or not final in the steps of a cohort that reach past 2026-03-29: the data of orders ends on 2026-03-29 (its latest row, by the data profile), before as_of (2026-04-30), so their days are not loaded; `as_of: data` shows only the steps the data holds whole
 ```
 
 - `@D30` is days 0 to 29 of a life; the anchor day is `DAY0`. Only cohorts that have lived the window by `as_of` are
@@ -402,7 +402,8 @@ What it assumes, and how it tells you when the data breaks it:
   that it does not count them (`ORPHANS_NOT_COUNTED`), or when a rollup answers a join it cannot count (the count is
   then not known). Where the statement does not count (there, and in total rows, a
   funnel, a sample, an inner statement or a difference), the profile's count over all the history is said instead
-  (`ORPHANS_IN_DATA`). A period past a fact's last day with rows says so
+  (`ORPHANS_IN_DATA`), and so it is of a filter through such a join (`channel: paid`), which no such row passes. `period` beside a
+  filter on another date for the same days cuts the rows by both, and says so (`PERIOD_CUTS_TOO`). A period past a fact's last day with rows says so
   (`DATA_ENDS`; for days of life such as `arpu@D90` with or without a period), and so do rows without a date (`ROWS_WITHOUT_DATE`) or without an entity (`ROWS_WITHOUT_ENTITY`) that
   the answer leaves out.
   Such a row is in the empty group whatever the dimension's expression makes of empty columns: `coalesce(channel,

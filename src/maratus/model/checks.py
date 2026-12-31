@@ -16,6 +16,7 @@ from ..formula import (
 )
 from ..modifier_forms import right_form
 from ..renamed import modifier_now, old_modifier
+from .calendars import no_unit
 from .objects import Dimension, Measure, Model, ModelError, Modifier, value_dims
 from .peers import check_peers
 from .quantile_bins import check_among
@@ -27,6 +28,7 @@ from .refs import (
     IDENT,
     NESTED_AGGS,
     SPLITS,
+    UNIT_OF,
     anchor_of,
     bare_said,
     calendar_name,
@@ -329,7 +331,7 @@ def _linear(node: exp.Expr) -> bool:
 
 def _check_nested(model: Model, x: Measure) -> None:
     """`of` is a base measure, a derived one or another nested measure (counted per group, then the formula or the inner
-    aggregate: Cube's multi-stage measures); `per` is the entity, dimensions or calendar grains (day ... year) every fact
+    aggregate: Cube's multi-stage measures); `per` is the entity, dimensions or calendar periods (day ... year, those of the model's calendar) every fact
     of `of` reaches, steps of life (life_week) of measures that have a day of life, or cohort keys (cohort_month: the
     average cohort) of facts that have the entity."""
     try:
@@ -348,8 +350,10 @@ def _check_nested(model: Model, x: Measure) -> None:
     reached = refs_under(model, ref.name, tuple(ref.mods))
     facts = [model.facts[str(model.measures[n].fact)] for n, _ in reached if model.measures[n].base]
     for per in x.pers:
-        if per in GRAINS:
+        if model.calendar.unit(per):
             continue
+        if (unit := UNIT_OF.get(per.removeprefix(COHORT))) is not None and per not in model.dimensions and model.calendar.unit(unit) is None:
+            raise ModelError(f"measure {x.name}: per {per}: {no_unit(unit)}")
         if cohort_grain(per):               # the average cohort: the period of the cohort date, as a request's cohort key
             if (lone := next((f for f in facts if not f.entity), None)) is not None:
                 raise ModelError(f"measure {x.name}: per {per}: {lone.name} has no entity, so its rows belong to no cohort")
@@ -358,7 +362,7 @@ def _check_nested(model: Model, x: Measure) -> None:
             _check_step(model, x, per, broken_down(model, ref.name, tuple(ref.mods), per))
             continue
         if per != ENTITY and per not in model.dimensions:
-            raise ModelError(f"measure {x.name}: per {per}: not {ENTITY}, a dimension, a calendar grain ({', '.join(GRAINS)}), a cohort key "
+            raise ModelError(f"measure {x.name}: per {per}: not {ENTITY}, a dimension, a calendar period ({', '.join(model.calendar.units)}), a cohort key "
                              f"({COHORT}{GRAINS[0]} ... {COHORT}{GRAINS[-1]}) or a step of life ({', '.join(model.steps) or 'the model has no entity'})")
         for fact in facts:
             if per == ENTITY and not fact.entity:

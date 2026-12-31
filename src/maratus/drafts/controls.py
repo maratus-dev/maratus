@@ -210,11 +210,12 @@ def _control(m: _Miner, q: Query, width: int) -> Control:
         request["having"] = {ref(h.out): h.cond for h in q.having}
     if any(w.kind == "moving" for c in q.calcs for w in c.windows) and (counted := _counted(q)) is not None:
         request["having"] = {ref(counted.position): {"gt": 0}}
-    if q.sort is not None:
-        pos, way = q.sort
-        target = by[positions.index(pos)] if pos in positions else names.get(pos)
-        if target is not None:
-            request["sort"] = [target, way]
+    sort: dict[str, str] = {}
+    for pos, way in q.sort:
+        sort.setdefault(by[positions.index(pos)] if pos in positions else names[pos], way)      # two columns of one measure: the second decides nothing
+    if sort:
+        pairs = [[target, way] for target, way in sort.items()]
+        request["sort"] = pairs[0] if len(pairs) == 1 else pairs
     if q.limit is not None:
         request["limit"] = q.limit
     request["fill"] = False

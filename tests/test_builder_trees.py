@@ -93,7 +93,7 @@ def _made_of(model: Model) -> bool:
 # what stands in the model's text beside its own words: the engine's columns, aliases, literals and types put in its holes, the
 # bounds of a dimension's tiers and bins, and the subquery of a table read as its changes (model/derived.py writes the three)
 ENGINE = re.compile(
-    r"__\w+|k?\d+|AS|IS|NOT|NULL|OR|AND|SELECT|FROM|WHERE|CAST|DATE|TIMESTAMP\w*|INTERVAL|day|month|DOUBLE|BIGINT|TEXT|Infinity|floor|coalesce"
+    r"__\w+|k?\d+e?|AS|IS|NOT|NULL|OR|AND|SELECT|FROM|WHERE|CAST|DATE|TIMESTAMP\w*|INTERVAL|day|month|DOUBLE|BIGINT|TEXT|Infinity|floor|coalesce"
     r"|row_number|OVER|PARTITION|ORDER|ROWS|PRECEDING|DESC",
     re.IGNORECASE,
 )

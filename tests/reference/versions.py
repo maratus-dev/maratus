@@ -10,6 +10,7 @@ from sqlglot import exp
 from maratus.formula import columns_in, dimensions_of, qualify
 from maratus.model import Fact
 
+from .instants import ordering
 from .request_words import passes, tree_dims, tree_holds
 from .vocabulary import Inst, Refused
 
@@ -38,6 +39,7 @@ class VersionRows:
         first or the one before the last of the versions of its rows known by as_of that pass the conditions on the version."""
         v, t = fact.versions, fact.table
         value = {x: self.data.column(t, t, qualify(x, t)) for x in (*v.version, *v.per)}         # rowid -> each column's or SQL's value
+        value |= {x: {rid: ordering(y) for rid, y in value[x].items()} for x in v.version}
         keys = [self.by[j] for j in self.kept(i) if self.tells(fact, self.by[j])]
         if i.per and self.tells(fact, i.per[2]):
             keys.append(i.per[2])

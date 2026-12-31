@@ -8,7 +8,7 @@ from sqlglot import exp
 
 from ..model.refs import Grain
 from .anchors import Life
-from .answer import Calc, Having
+from .answer import Calc, Having, Sort
 from .exprs import Agg, Bound, Col, as_filter
 from .log import Entry
 
@@ -73,7 +73,7 @@ class Query:
     tables: tuple[str, ...]
     calcs: tuple[Calc, ...] = ()                 # select items with window functions (read with `extended`)
     having: tuple[Having, ...] = ()
-    sort: tuple[int, str] | None = None          # the select position ORDER BY sorts by first, asc or desc
+    sort: tuple[Sort, ...] = ()                  # the select positions ORDER BY sorts by, asc or desc, the first deciding first
     limit: int | None = None
     notes: tuple[str, ...] = ()                  # how the query was read (views written in, ...)
 

@@ -11,7 +11,7 @@ from typing import Any
 from .formula import qualify
 from .model import Fact, Hop, Model
 from .orphans import counted_as, told_of
-from .row_order import order_t
+from .row_order import after_t
 from .sqltree import duckdb_text
 
 
@@ -61,7 +61,7 @@ def overlaps_sql(f: Fact, value: str, table: str, by_day: bool) -> str:
     t, start = f.table, f.start(f.table)
     end = f.end and (f"{f.table}.{f.end}" if f.until == "until_next" else qualify(f.end, t))
     if f.until == "until_next":
-        s, e = start, f"lead({start}) OVER (PARTITION BY {end} ORDER BY {', '.join(duckdb_text(o) for o in order_t(f, t))})"
+        s, e = start, duckdb_text(after_t(f, t, start))
     else:
         opened = f"{end} IS NULL" + (f" OR CAST({end} AS DATE) = DATE '{f.open.isoformat()}'" if f.open else "")
         if f.until == "last_day":       # whole days: from the first day to the end of the last
@@ -166,9 +166,11 @@ def fact_hops(model: Model) -> list[tuple[Fact, Hop]]:
     return list(out.values())
 
 
-def orphans_sql(model: Model, f: Fact, hop: Hop, rel: Callable[[str], str]) -> str:
-    """The rows of the fact, over all its history, whose `hop.column` (on the table before the join) finds no row of `hop.to`."""
+def orphans_sql(model: Model, f: Fact, hop: Hop, rel: Callable[[str], str], joined: Callable[[Hop], str] | None = None) -> str:
+    """The rows of the fact, over all its history, whose `hop.column` (on the table before the join) finds no row of `hop.to`. `joined`: what stands in FROM for the table
+    of a join, where it is not the table's rows."""
+    joined = joined or (lambda h: rel(h.to))
     t = f.table
     route = model.route(f, hop.to) or ()
-    joins = "".join(f" LEFT JOIN {rel(h.to)} AS {h.to} ON {h.to}.{h.key} = {h.frm}.{h.column}" for h in route[:route.index(hop) + 1])
+    joins = "".join(f" LEFT JOIN {joined(h)} AS {h.to} ON {h.to}.{h.key} = {h.frm}.{h.column}" for h in route[:route.index(hop) + 1])
     return f"SELECT count(*) FROM {rel(t)} AS {t}{joins} WHERE {hop.frm}.{hop.column} IS NOT NULL AND {hop.to}.{hop.key} IS NULL"

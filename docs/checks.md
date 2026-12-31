@@ -61,7 +61,10 @@ expression binds, and keys do not repeat (a repeated key is read once, its diffe
 each fact row joined to it more than once). It also notes fact rows whose key has no row in the joined table: they form the
 empty group of its dimensions, or belong to no cohort; rows of a fact of intervals that end before they start (they hold
 on no day); a fact that declares no `entity` though its table has the entity's key (`entity: null` says it is meant);
-and rows of an `until_next` key that start at the same moment (which of them holds after it the data does not say).
+and rows of an `until_next` key that start at the same moment (which of them holds after it the data does not say), as rows of one moment under `row_number`, `previous` and `next`; an answer that reads
+their order has the note `ROWS_UNORDERED`.
+Columns that look private by their names (an email, a phone, a token) in a table without a `private` list are named, with the line to write; nothing is hidden by it
+([columns no request may read](tables.md#columns-no-request-may-read)).
 A hint is a note too: a `count_distinct` of a state (`closing`, `opening`, `each_day`) whose value never has two rows in force at
 once in the data (HR: one assignment per employee at a time) is the same number as a `count`, which is much faster
 ("use count: same number, faster"); nothing is changed.
@@ -338,9 +341,9 @@ measure whose definition changed since the last run is not compared, and a note 
 - The engine keeps no state between calls and holds no connection.
 - A huge table can be read only for a period: `events: {table: events, date: event_time, needs_period: 92}` refuses a
   request that reads it without `period`, or with one longer than 92 days (`true`: any length), and says why.
-- `round(x, n)` in a formula rounds a half away from zero on every database, as DuckDB does (ClickHouse on its own rounds
-  a float's half to even, 2.5 to 2; PostgreSQL rounds to places only a numeric, so it goes through one). A double
-  that only looks like a half (380.55 is stored as 380.5499…) may still round differently in the last place.
+- `round(x, n)` in a formula rounds as a measure's `round: n` does, the same on every database: a half away from zero, also
+  a double that stands a last digit off one (2.715 is stored as 2.71499…: 2.72). `floor`, `ceil` and `trunc` of a model's
+  formula read such a value as the whole number it stands for. In the SQL of a column they are the database's.
 - Without `as_of` a request is answered as of yesterday: today is not complete. A model whose data arrives later
   says so with `as_of_lag: 2` (days).
 - A fact that loads later than the others says so with `watermark` (Rill's watermark, SQLBI's `DatesWithSales`):

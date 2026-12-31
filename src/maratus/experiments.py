@@ -34,6 +34,7 @@ from .notes import Note
 from .request import Compiled, no_parameter, with_formulas
 from .request_filters import filter_names
 from .resolve import Resolver
+from .warned import units_note
 
 SRM_P = 0.001            # the sample ratio check fails below this p-value (GrowthBook's and Eppo's default; Harness too)
 REFUSED = {              # keys of a request an experiment's request does not take, and why
@@ -437,12 +438,7 @@ def read(plan: Plan, columns: Sequence[str], rows: Sequence[tuple[Any, ...]]) ->
         counts = [int(first[at[variant_measure(x.name, k)]] or 0) for k in range(len(x.split))]
         notes += _ratio(x, counts)
         n = names(x.name)
-        if mixed := int(first[at[n["mixed"]]] or 0):
-            notes.append(Note("VARIANTS_MIXED", f"{x.name}: {mixed} units were exposed to two variants or more up to as_of: they are counted "
-                                                f"in none (as GrowthBook and Eppo leave them out); a share that grows says the assignment leaks"))
-        if unknown := int(first[at[n["unknown"]]] or 0):
-            notes.append(Note("UNITS_UNKNOWN", f"{x.name}: {unknown} units exposed are not rows of the entity table: no measure counts them, "
-                                                f"not even as units; the entity table should hold every unit (the users, not the buyers)"))
+        notes += [note for why in ("mixed", "unknown") if (note := units_note(x.name, why, int(first[at[n[why]]] or 0))) is not None]
     notes += _within(plan, columns, rows)
     keep = [j for j in range(len(columns)) if j not in drop]
     return tuple(columns[j] for j in keep), tuple(tuple(r[j] for j in keep) for r in rows), notes

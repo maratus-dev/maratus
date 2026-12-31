@@ -132,11 +132,11 @@ def test_the_average_cohort_of_a_fact_with_a_watermark_is_judged_by_its_last_day
 
 
 def test_per_a_cohort_key_is_checked_when_the_model_is_loaded():
-    """A cohort key of `per` is the period of the cohort date, day to year; every fact under `of` has the entity."""
+    """A cohort key of `per` is a period of the cohort date, of any calendar the model has (cohort_fiscal_quarter: test_calendars.py); every fact under `of` has the entity."""
     with pytest.raises(ModelError, match="x: per cohort_month: spend has no entity, so its rows belong to no cohort"):
         engine_with({"x": {"agg": "avg", "of": "roas", "per": "cohort_month"}})
-    for per in ("cohort_fortnight", "cohort_fiscal_quarter"):
-        with pytest.raises(ModelError, match=f"x: per {per}: not entity, a dimension, a calendar grain .*, a cohort key .cohort_day ... cohort_year. or a step of life"):
+    for per in ("cohort_fortnight", "cohort_hour"):
+        with pytest.raises(ModelError, match=f"x: per {per}: not entity, a dimension, a calendar period .*, a cohort key .cohort_day ... cohort_year. or a step of life"):
             engine_with({"x": {"agg": "avg", "of": "revenue", "per": per}})
     assert engine_with(COHORTS).explain("cohort_arpu").splitlines()[1] == (
         "  cohort_arpu: avg over every cohort (cohort_month) with rows of (revenue@D30 / NULLIF(new_customers@D30, 0)), counted per cohort (cohort_month)")

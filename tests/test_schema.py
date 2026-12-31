@@ -112,8 +112,9 @@ def test_the_examples_in_the_schema_s_words_are_requests_the_engine_takes():
 
 
 def test_a_list_of_names_stands_in_the_schema_once(engine):
-    """The names of the dimensions stood in the pattern of each modifier that takes them, over and over: 73 thousand characters for the shop, half of them names."""
-    assert len(json.dumps(engine.request_schema(), ensure_ascii=False)) < 45_000
+    """The names of the dimensions stood in the pattern of each modifier that takes them, over and over: 73 thousand characters for the shop, half of them names.
+    46 thousand, not 45: a filter's `gte`, `lte`, `ends_with`, `contains` and `case_sensitive` stand in it, no list of names twice."""
+    assert len(json.dumps(engine.request_schema(), ensure_ascii=False)) < 46_000
 
 
 def test_the_schema_names_every_measure_modifier_and_dimension(engine):

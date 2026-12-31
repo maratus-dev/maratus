@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 
 from sqlglot import exp
 
@@ -87,7 +88,7 @@ def streak_sql_t(c: CalcCall, b: _Builder, by: Sequence[Key], keys: Sequence[str
     ok, place, start = (f"__sk{n}{s}" for s in ("", "r", "s"))
     if n == len(pre):
         pre.append(t.alias(holds, ok, quoted=False))
-        next_to = d.trunc_t(key.grain, d.shift_t(k(), -1, "day")) if key.calendar else t.minus(k(), t.lit(1))
+        next_to = d.trunc_t(key.grain, d.shift_t(k(), -1, "day")) if key.calendar else step_before_t(key, k())
         goes_on = t.and_(t.compare(before(t.col(ok, quoted=False)), "=", t.lit(1)), t.compare(before(k()), "=", next_to))
         hidden.append(t.alias(numbered(), place, quoted=False))
         hidden.append(t.alias(t.case([(held(1), t.case([(goes_on, t.lit(None))], numbered()))]), start, quoted=False))
@@ -116,6 +117,14 @@ def streak_sql_t(c: CalcCall, b: _Builder, by: Sequence[Key], keys: Sequence[str
     never = t.and_(t.is_null(over(t.col(ok, quoted=False))), t.not_(t.is_null(over(t.case([(t.and_(*(t.fresh(w) for w in known)), t.lit(1))])))))       # rows, and in none a word on c
     early = [(t.compare(t.fresh(ends), "<", d.date_t(max(starts))), t.lit(None))] if starts and not day else []         # a fact's own last day of data: read in the statement
     return t.cast(t.case([*early, (t.or_(t.compare(unknown, "=", t.lit(1)), t.paren(never)), t.lit(None)), (t.not_(t.is_null(t.fresh(end))), length)], t.lit(0)), "INTEGER")
+
+
+def step_before_t(key: Key, k: exp.Expr) -> exp.Expr:
+    """The step before the step k of a life or an axis; of brackets, named by their first days, the bracket that ends the day before it starts."""
+    if not isinstance(key.step, tuple):
+        return t.minus(k, t.lit(1))
+    pairs = [(t.lit(first), t.lit(start)) for (start, last), (first, _) in pairwise(key.step) if last is not None and last + 1 == first]
+    return t.case_of(k, pairs) if pairs else t.cast(exp.Null(), "INTEGER")
 
 
 def period_note(b: _Builder, key: Key, word: str, read: Sequence[Inst]) -> Note | None:

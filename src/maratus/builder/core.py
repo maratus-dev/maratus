@@ -73,6 +73,7 @@ class _Core(_Declared):
         self.used: list[RollupUse] = []                  # each instance and every rollup that holds its measure: read, or why not
         self.by = [inner_key(model, n) for n in q.by]
         self.notes: list[Note] = []
+        self.not_ranked: dict[tuple[str, str], Note] = {}      # (trim or cap, fact) -> its NOT_RANKED, whose rows the statement counts (statement_warned.py)
         self.applied: dict[str, set[str]] = {}         # fact -> dimensions whose request filters its CTE applies
         self.applied_trees: dict[str, set[int]] = {}    # fact -> the conditions of the request's `or` and `and` (positions) its CTE applies
         self.readings: dict[tuple[Any, ...], str] = {}            # (fact, read, grains, first day, shift) -> the CTE of a state's rows
@@ -106,6 +107,8 @@ class _Core(_Declared):
         self.thin: set[Inst] = set()                    # ... read from an inner statement whose quantiles have no value where too few entities lie beyond
         self.scaling = True                             # a sample's values are scaled back in this statement (not in an inner one read as it is)
         self.counting = False                           # the units with a value in each nested measure's groups are counted (noise_small.py)
+        self.guests: frozenset[str] = frozenset()       # the tables whose rows without an entity are named by their key, so that two parts meet on them (guests.py)
+        self.gaps_told = False                          # the statement counts the growth over gaps in a counter's readings (statement_warned.py)
         self.instants: list[Inst] = []                  # by hour or minute: those that count rows at instants, a clock that is turned (clock.py)
         self.tied: dict[str, Ranked] = {}               # a reading -> the threshold its rows are cut at, whose scores may tie (noise_tied.py)
         self.grouped = False                            # an inner statement asked for its units: a group none of them is drawn in has no value
@@ -173,12 +176,12 @@ class _Core(_Declared):
         """The request's `period` as it cuts the instance: none with @ignore(period)."""
         return None if PERIOD in i.ignore else self.q.period
 
-    def told_together(self) -> list[tuple[Together, exp.Expr]]:
-        """The periods the keys of the breakdown tell together (calcs_along.py) and the first day of each, over an answer row's keys."""
+    def told_together(self, rel: str = "") -> list[tuple[Together, exp.Expr]]:
+        """The periods the keys of the breakdown tell together (calcs_along.py) and the first day of each, over an answer row's keys (of the relation `rel`)."""
         found = together(self.by, self.m.calendar)
         made: list[exp.Expr] = []
         for x in found:
-            made.append(start_t(x, lambda j: t.column(f"k{j}") if j < len(self.by) else t.paren(t.fresh(made[j - len(self.by)])), self.by, self.d, self.m.calendar))
+            made.append(start_t(x, lambda j: t.col(f"k{j}", rel or None, quoted=False) if j < len(self.by) else t.paren(t.fresh(made[j - len(self.by)])), self.by, self.d, self.m.calendar))
         return list(zip(found, made, strict=True))
 
     def nest(self, i: Inst) -> bool:

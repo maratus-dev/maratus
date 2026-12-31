@@ -97,6 +97,31 @@ def test_the_answer_says_how_many_readings_fell(con):
     assert report.ok and any("counters: grew, kept, strict" in str(n) and "2 rows" in str(n) for n in report.notes), str(report)
 
 
+GAPS = [(1, "2026-01-01", 0), (1, "2026-01-11", 100), (1, "2026-01-12", 110), (1, "2026-01-20", 150), (2, "2026-01-07", 10), (2, "2026-01-08", 11), (2, "2026-01-12", 15), (2, "2026-01-13", 16),
+        (3, "2026-01-08", 4), (3, "2026-01-09", 5), (3, "2026-01-10", None)]
+
+
+def test_growth_over_a_gap_that_began_before_the_period_is_said(con):
+    """Meter 1 stood at 0 on 1 January and at 100 on the 11th: from the 8th to the 12th the answer has all the 100, of which 70 grew before the 8th if it grew evenly. Meter 2 was read on the
+    eve, so its 1 is of the 8th; meter 3 was last read on the 9th. From the 2nd (the eve is the day of the reading before) no gap is crossed at the start. By week 100 is of the
+    week of the 5th, 4 more of the 12th (from the 8th) and 40 of the 19th (from the 12th)."""
+    con.execute("CREATE OR REPLACE TABLE ct_gaps AS SELECT * FROM (VALUES " + ", ".join(f"({m}, DATE '{d}', {'NULL' if k is None else k})" for m, d, k in GAPS) + ") r(meter, day, kwh)")
+    raw = {"name": "gaps", "facts": {"readings": {"table": "ct_gaps", "date": "day", "previous_per": "meter", "counters": {"grew": {"of": "kwh", "reset": "restart"}}}}, "dimensions": {"meter": {"table": "ct_gaps"}},
+           "measures": {"energy": {"fact": "readings", "agg": "sum", "expr": "grew"}, "readings": {"fact": "readings", "agg": "count"}}}
+    engine = Engine(build(raw), con=con)
+
+    def said(period: list[str] | None, **q) -> list[str]:
+        answer = engine.run({"measures": ["energy"], "as_of": "2026-01-31", **({"period": period} if period else {}), **q})
+        return [str(n) for n in answer.notes if n.code == "COUNTER_GAP"]
+    note, = said(["2026-01-08", "2026-01-12"])
+    assert "1 of the 5 readings of kwh" in note and "a gap that began before the period: the 100 that grew there" in note and "1 counter (by meter) was last read before 2026-01-12" in note
+    assert not said(["2026-01-02", "2026-01-31"]) and not said(None) and not said(None, by=["month"])
+    note, = said(["2026-01-05", "2026-01-31"], by=["week"])
+    assert "3 of the 7 readings of kwh" in note and "before its week: the 144 that grew there" in note and "last read" not in note            # the period is not over: nothing more is known
+    assert not said(["2026-01-08", "2026-01-12"], filters={"meter": [2]}) and not said(["2026-01-08", "2026-01-12"], measures=["readings"])
+    assert "last read before 2026-01-19" in said(["2026-01-13", "2026-01-19"])[0]
+
+
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "pg_duckdb", "clickhouse", "mssql", "trino", "oracle"])
 def test_growth_is_written_for_every_database(dialect):
     sql = Engine(build(RAW), dialect=dialect).compile({"measures": ["energy", "energy_kept", "energy_strict"], "by": ["month", "meter"], **AS_OF, "totals": True}).sql

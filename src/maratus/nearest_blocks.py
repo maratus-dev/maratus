@@ -85,14 +85,14 @@ def _for_link(model: Model, body: dict[str, Any], b: Block) -> list[Candidate]:
                         text = "@".join([r.name, *(x for k, x in enumerate(r.mods) if k != j)])
                         out.append(Candidate(3, _with_measure(body, n, text), f"{text} instead of {b.measure}: without @{mod}, whose {d} "
                                              f"{', '.join(b.facts)} has no link to", "without_modifier"))
-    if len(b.dims) > 1:
+    if sum((d in by) + (d in filters) + (d in filter_names(joined)) for d in b.dims) > 1 or len(b.dims) > 1:
         out.append(_without_all(body, b))
     return out
 
 
 def _without_all(body: dict[str, Any], b: Block) -> Candidate:
-    """The request without every key of `by`, filter and `or` or `and` of filters naming a dimension the measure cannot reach: each
-    edit alone leaves it empty."""
+    """The request without every key of `by`, filter and `or` or `and` of filters naming a dimension the measure cannot reach (one
+    may stand in both): each edit alone leaves it empty."""
     out, gone = copy.deepcopy(body), []
     for d in b.dims:
         if d in (out.get("by") or []):

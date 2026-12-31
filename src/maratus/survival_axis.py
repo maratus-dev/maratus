@@ -16,7 +16,7 @@ def curve_axis(b: _Builder, q: Query, exprs: list[exp.Expr], merge: bool) -> int
     """The position in `by` of the axis key the curves of the statement go along: None without a curve, without a cohort key,
     or with a step of life in `by` (they go along it). Refused where the cohort key does not say which cells are lived."""
     kinds = [k.kind for k in b.by]
-    if "life" in kinds or "cohort" not in kinds or "axis" not in kinds:
+    if "life" in kinds or "cohort" not in kinds or "axis" not in kinds or any(n in b.m.steps for n in q.like_by or ()):       # a level of subtotals that adds the step of life up has no curve
         return None
     calls = [c.kind for e in exprs for n in e.walk() if (c := _calc(n)) is not None and c.kind in ("survival", "projected")]
     if not calls:

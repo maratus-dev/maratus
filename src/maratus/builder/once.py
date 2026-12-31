@@ -28,14 +28,20 @@ class _Once(_Core):
 
     def recounted(self, i: Inst) -> bool:
         """Whether a merge of groups may bring several copies of a row of the instance into one row of the answer: a row met through a bridge once per
-        value of a merged key, or cut by the values of a state that is one. Its rows are then told apart, not summed up before."""
-        return bool(self.emptied & {*self.bridged_keys(i), *self.parted(i)})
+        value of a merged key, or cut by the values of a state that is one, or by the entity's stages. Its rows are then told apart, not summed up before."""
+        return bool(self.emptied & {*self.bridged_keys(i), *self.parted(i)}) or self.stages_merged(i)
+
+    def stages_merged(self, i: Inst) -> bool:
+        """Whether a row of the instance is cut where its entity's stage changes (split_stages_t) and a merge of groups puts the stages together: a membership held in the
+        customer's first month and after it is in `new` and in `returning`, and once in the total of the rows shown."""
+        return (self.on(i) == "touching" and self.m.measures[i.measure].agg not in SAME and bool(self.stage_days(i))
+                and any(self.by[j].name in self.emptied for j in self.stage_keys(i)))
 
     def copies_by(self, i: Inst, source: str) -> list[str]:
         """The columns of the rows of `source` that are the same in the copies of one row (recounted), and in no other row's."""
         names = self.names[source]
         row = "__rr" if "__rr" in names else "__rid"
-        if self.parted(i):                       # one part of the row's days per group counts: the merged row is one group
+        if self.parted(i) or self.stages_merged(i):                       # one part of the row's days per group counts: the merged row is one group
             return [row, "__date"]
         return [c for c in names if c.startswith("__") and c not in ("__entity", "__rid", "__bw")] + ([] if row == "__rr" else [row])
 

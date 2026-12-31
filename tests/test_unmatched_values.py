@@ -87,6 +87,50 @@ def test_a_row_that_finds_nothing_has_no_value(con, asked, rows):
     assert set(Evaluator(ref, con, Data(ref, con)).answer(request)) == rows
 
 
+VISITS = """
+CREATE TABLE people AS SELECT * FROM (VALUES (1, DATE '2026-01-01', TIMESTAMPTZ '2026-01-01 00:00:00+00'), (2, NULL, NULL), (3, DATE '2026-01-02', TIMESTAMPTZ '2026-01-02 00:00:00+00')) t(id, born, born_at);
+CREATE TABLE visits AS SELECT * FROM (VALUES (1, DATE '2026-01-03', 1), (2, DATE '2026-01-03', 2), (3, DATE '2026-01-03', 4), (99, DATE '2026-01-03', 7), (NULL, DATE '2026-01-03', 9)) t(who, day, v);
+CREATE TABLE stays AS SELECT who, day - 1 AS a, CASE WHEN who IN (1, 99) THEN day + 1 END AS b, v FROM visits;
+"""
+
+
+@pytest.mark.parametrize("since, zoned", [("coalesce(born, DATE '2026-01-01')", False), ("CASE WHEN born IS NULL THEN DATE '2026-01-01' ELSE born END", False),
+                                          ("coalesce(born_at, TIMESTAMP '2026-01-01 00:00:00')", True)])
+def test_an_axis_counts_from_no_date_of_an_entity_that_is_not_there(since, zoned):
+    """Visits of 3 January: 1 of who was born on the 1st, 2 of who has no date (from 1 January by the SQL), 4 of who was born on the 2nd, 7 of 99,
+    whom the table does not hold, and 9 of nobody: the last two, 16, are in the empty row. On day 2 with the first two they were 19."""
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'UTC'")
+    con.execute(VISITS)
+    raw = {**({"timezone": "UTC"} if zoned else {}),
+           "entity": {"table": "people", "key": "id", "anchor": "born", "axes": {"age": {"since": since, "units": ["hour", "day", "week"]}}},
+           "tables": {"people": {"key": "id", **({"zoned": ["born_at"]} if zoned else {})}},
+           "facts": {"visits": {"table": "visits", "date": "day", "entity": "who"}, "stays": {"table": "stays", "from": "a", "to": "b", "entity": "who"},
+                     "births": {"table": "people", "date": "born", "entity": "id"}},
+           "measures": {"x": {"fact": "visits", "agg": "sum", "expr": "v"}, "held": {"fact": "stays", "agg": "sum", "expr": "v"},
+                        "began": {"fact": "stays", "agg": "sum", "expr": "v", "read": "started"}, "ended": {"fact": "stays", "agg": "sum", "expr": "v", "read": "ended"},
+                        "births": {"fact": "births", "agg": "count"}}}
+    model = build(raw)
+    engine, ref = Engine(model, con=con, check_keys=False), with_roles(model)
+
+    def ask(**request):
+        request = {**request, "as_of": "2026-01-04"}
+        got = {tuple(r) for r in engine.run(request).rows}
+        if not zoned:            # the reference reads no SQL over an instant in `since`
+            assert got == {tuple(r) for r in Evaluator(ref, con, Data(ref, con)).answer(request)}, request
+        return got
+    assert ask(measures=["x"], by=["age_day"]) == {(1, 4), (2, 3), (None, 16)}
+    assert ask(measures=["x"], by=["age_week"]) == {(0, 7), (None, 16)}
+    assert ask(measures=["x"], by=["age_hour"], fill=False) == {(24, 4), (48, 3), (None, 16)}
+    assert ask(measures=["x", "x@total"], by=["age_day"]) == {(1, 4, 23), (2, 3, 23), (None, 16, 23)}
+    assert ask(measures=["x", "x@ignore(age_day)"], filters={"age_day": {"between": [0, 9]}}) == {(7, 23)}
+    assert ask(measures=["x"], filters={"age_hour": {"between": [0, 99]}}) == {(7,)}
+    assert ask(measures=["began"], by=["age_day"]) == {(0, 4), (1, 3), (None, 16)}
+    assert ask(measures=["ended"], by=["age_day"]) == {(3, 1), (None, 7)}
+    assert ask(measures=["held"], by=["age_day"]) == {(0, 4), (1, 7), (2, 7), (3, 2), (None, 9)}      # each on its own days, up to 4 January; 9 in force that day
+    assert ask(measures=["births"], by=["age_day"]) == {(0, 2), (None, 1)}          # the entity's own rows are there; one is on no day
+
+
 def test_a_key_of_a_rollup_reads_it_so_too(con):
     """A rollup by the campaign answers `source` through it: the campaigns that are not there stay in the empty group."""
     raw = copy.deepcopy(RAW)

@@ -24,8 +24,9 @@ from .errors import Conflict
 from .model import Model
 from .request import ESTIMATE, SUBTOTAL, TOTAL, Query, key_of, subtotal_flags
 from .resolve import Resolver
-from .rounding import places_asked, rounded_t
+from .rounding import places_asked
 from .survival import Chains, chain_axes
+from .whole_numbers import rounded_t
 
 LEVEL = "__lvl"         # how many keys of `by` a row of the stacked levels keeps (len(by): a row of the breakdown)
 EST = "__pq"            # 1 in a row of the breakdown whose cell is an estimate's, else 0

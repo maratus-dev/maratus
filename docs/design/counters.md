@@ -46,6 +46,7 @@ builder: windows, cohorts, dimensions of the entity, `at`, totals follow from th
 
 ## Not built
 
-- A spread of a gap's growth over its days; a note that a gap was crossed.
+- A spread of a gap's growth over its days. The answer says instead (`COUNTER_GAP`) how much of it grew over a gap that began before the period, and how many counters were last read before
+  its last day: two windows more in the sort the growth takes already, read by the statement's count of falls.
 - A counter that wraps at a maximum (99999 to 0): `restart` loses what was left up to it.
 - A tolerance for noise in a floating reading: round it in `of`.

@@ -143,6 +143,9 @@ class Modifiers(ResolverState):
             elif not trim:
                 pending = t
         if shift and shift.whole and (life or dates):
+            # the shift it advises is asked first: where the measure takes none either (a funnel's step, a state), that is the reason
+            plain = _Ctx(frozenset(filters), life, trim, Shift(shift.n, shift.unit), whole, ignore, dates, keep, anchor, cut, ctx.still, None, like, version, ctx.periods)
+            type(self)(self.model, self.guards, self.period, self.request)._ref(name, [pending] if pending else [], plain, ())
             raise Conflict(f"{name}@{shift_name(shift)}: whole periods with {'a life window' if life else 'a window over dates'} "
                            f"({life_name(life) if life else window_name(dates) if dates else ''}) are not built; shift({shift.n}, {shift.unit}) "
                            f"moves the days read as they are")

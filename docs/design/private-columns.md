@@ -38,6 +38,10 @@ roles. The engine knows no users; who may see more gets another model (`extends`
    the notes and `check` name it, never a value. The MCP server does not: its catalog says `private_column`, and a statement that reads one is not shown.
 8. **A misspelt name hides nothing**, so it is looked for in the database when the engine is made (a warning) and by `check` (a problem).
 
+9. **A list nobody wrote is asked for, not made up.** `check` names the columns whose names say so (`email`, `phone`, `api_token`, `first_name`; `private_names.py`) in a table without
+   `private`, with the line to write. Not hidden by default: a name is a guess, and a dimension refused by a guess is a model that stops loading after a column is renamed. The type is asked
+   too: `email_sent BOOLEAN` is nobody's address. A table with a list is taken as thought about, so a column its author left off is not named.
+
 ## What it is not
 
 A guard against a leak **through a request**. The statement runs with the rights of its connection, a view under another name is not known to the model, stored samples and

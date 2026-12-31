@@ -3,10 +3,12 @@
 `stores.id = sales.store` with ids '1' and '01' and a store that is a number: the database reads the ids as numbers, and both rows are store 1, though
 as text each is there once. A key is unique only by the comparison the join makes. The catalog tells the types; only where the database converts the
 KEY, and may read two of its values as one, is there anything to count: text against anything else, a whole or decimal number against a
-floating one (2^53 and 2^53 + 1), a time against an instant. Where it converts the other side (a DATE against a TIMESTAMP, text against a number that is
+floating one (2^53 and 2^53 + 1), a time against an instant, and a text against one that is compared in another way: a DuckDB column declared
+`COLLATE NOCASE` ('a' and 'A'), a CHAR on Trino, which has no blanks at its end ('a' and 'a '). Where it converts the other side (a DATE against a TIMESTAMP, text against a number that is
 the key) each value finds the one row it equals. PostgreSQL, ClickHouse and Trino refuse to compare text with a number: the answer fails, aloud."""
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Self, assert_never
@@ -19,6 +21,9 @@ from .sqltree import duckdb_text
 
 WRITINGS = " ('1' and '01' are one number)"          # said of texts that are one value
 READS_TEXT = ("duckdb", "mssql", "oracle")           # they convert text to compare it with another type
+COLLATED = re.compile(r"collate\s+([\w.]+)", re.IGNORECASE)                     # a type as this module writes it: VARCHAR COLLATE NOCASE
+COLLATIONS = (("NOCASE", "'a'", "'A'"), ("NOACCENT", "'e'", "'\u00e9'"))          # DuckDB's own, each with two texts that are one under it
+UNPADDED = "CHAR"                                    # Trino reads a VARCHAR beside a CHAR as one: without the blanks at its end
 EXACT_IN_DOUBLE = ("integer", "smallint", "tinyint", "utinyint", "usmallint", "uinteger", "int", "int2", "int4", "int32", "int16")     # below 2^53
 # a Converted and how many values fewer the column has once it is (NOT_COUNTED: nobody counted)
 NOT_COUNTED = -1
@@ -79,17 +84,21 @@ def compared_as(key: str, column: str, dialect: str) -> str | None:
     of its values may become one; None: it compares the key as it is, or refuses to compare."""
     a, b = key.strip().lower(), column.strip().lower()
     of, by = family(a), family(b)
-    width = _width(b, dialect)
+    width = width_of(b, dialect)
     if a == b:
         return None
     if of == "number":
-        return None if _width(a, dialect) != "exact" else _rounded(a, width, dialect)
+        return None if width_of(a, dialect) != "exact" else _rounded(a, width, dialect)
     if of == "date" and by == "zoned" and a != "date":
         return "TIMESTAMP WITH TIME ZONE"
+    if of == by == "text" and dialect == "trino":
+        return UNPADDED if a.startswith("varchar") and b.startswith("char") else None
     if of != "text" or dialect not in READS_TEXT:
         return None
     if dialect == "duckdb":          # it rounds '1.4' to the column's own type; a list of names (ENUM) is compared as text
-        return None if by == "text" or b.startswith("enum") else column.strip()
+        if by == "text":
+            return f"VARCHAR COLLATE {theirs}" if (theirs := _collation(b)) is not None and theirs != _collation(a) else None
+        return None if b.startswith("enum") else column.strip()
     if width in ("single", "double"):
         return "DOUBLE"
     match by:
@@ -109,7 +118,16 @@ def compared_as(key: str, column: str, dialect: str) -> str | None:
             assert_never(never)
 
 
-def _width(t: str, dialect: str) -> Width:
+def _collation(type_: str) -> str | None:
+    return m[1].upper() if (m := COLLATED.search(type_)) is not None else None
+
+
+def _writes(type_: str) -> bool:
+    """Whether a text compared as this type is read in the type's own writing ('01' as '1'); else it stays as it is written, and only its comparison changes."""
+    return type_ != UNPADDED and _collation(type_) is None
+
+
+def width_of(t: str, dialect: str) -> Width:
     """How a type holds a number: exactly, or in 24 or 53 bits (Oracle's FLOAT is exact)."""
     if t.startswith(("real", "binary_float", "float32")) or (dialect == "duckdb" and t == "float"):
         return "single"
@@ -131,6 +149,11 @@ def _rounded(key: str, to: Width, dialect: str) -> str | None:
 
 def converted(column: str, type_: str, text: bool) -> str:
     """The column as a join compares it. A text is written as the type writes it, so that it is still a text, and one that does not convert stays."""
+    if type_ == UNPADDED:
+        return f"rtrim({column})"
+    if (name := _collation(type_)) is not None:          # by the functions these collations are: a COLLATE of another spelling than the column's is refused
+        lowered = f"lower({column})" if "NOCASE" in name else column
+        return f"strip_accents({lowered})" if "NOACCENT" in name else lowered
     return f"coalesce(CAST(TRY_CAST({column} AS {type_}) AS VARCHAR), {column})" if text else f"CAST({column} AS {type_})"
 
 
@@ -142,13 +165,13 @@ def conversions(model: Model, types: Mapping[tuple[str, str], str], dialect: str
     for h in key_joins(model):
         a, b = of((h.to, h.key)), of((h.frm, h.column))
         if a is not None and b is not None and (to := compared_as(a, b, dialect)) is not None:
-            out[Converted(h.to, h.key, to, family(a) == "text", (h.frm, h.column))] = None
+            out[Converted(h.to, h.key, to, family(a) == "text" and _writes(to), (h.frm, h.column))] = None
     for m in (model, *model.entities.values()):
         held = {c: t for c in entity_columns(m) if (t := of(c)) is not None}
         found = {c: to for c, a in held.items() for b in held.values() if (to := compared_as(a, b, dialect)) is not None}
         if found:                 # one type for all of them, the widest: each is compared with every other
             to = max(found.values(), key=_breadth)
-            out.update(dict.fromkeys(Converted(*c, to, family(held[c]) == "text") for c in found))
+            out.update(dict.fromkeys(Converted(*c, to, family(held[c]) == "text" and _writes(to)) for c in found))
     return list(out)
 
 
@@ -159,20 +182,50 @@ def _breadth(type_: str) -> tuple[int, str]:
 
 def column_types(model: Model, known: Mapping[tuple[str, str], str], rel: Callable[[str], str], rows: Callable[[str], Sequence[Any]],
                  dialect: str) -> dict[tuple[str, str], str]:
-    """(table, column) -> its type, of both sides of the joins: by the catalog (`known`), and on DuckDB by binding a statement over what the
-    catalog does not list (a file, a subquery, a table the engine makes)."""
+    """(table, column) -> its type, of both sides of the joins: by the catalog (`known`), and on DuckDB and SQL Server by binding a statement over what the
+    catalog does not list (a file, a subquery, a table the engine makes). A text of DuckDB with its collation, which no catalog and no DESCRIBE tells."""
     sides = {x for h in key_joins(model) for x in ((h.to, h.key), (h.frm, h.column))} | {c for m in (model, *model.entities.values()) for c in entity_columns(m)}
     out = {(t, c.lower()): known[t, c.lower()] for t, c in sides if (t, c.lower()) in known}
     unlisted: dict[str, list[str]] = {}
-    for t, c in sorted(sides) if dialect == "duckdb" else ():
+    for t, c in sorted(sides) if dialect in ("duckdb", "mssql") else ():
         if (t, c.lower()) not in out:
             unlisted.setdefault(t, []).append(c)
     for t, columns in unlisted.items():
         given = ", ".join(f"__r.{duckdb_text(exp.column(c))}" for c in columns)
+        asked = f"SELECT {given} FROM {rel(t)} AS __r"
         try:
-            out.update(((t, c.lower()), str(row[1])) for c, row in zip(columns, rows(f"DESCRIBE SELECT {given} FROM {rel(t)} AS __r"), strict=True))
+            out.update(((t, c.lower()), str(row[1])) for c, row in zip(columns, rows(f"DESCRIBE {asked}" if dialect == "duckdb" else _described(asked)), strict=True))
         except Exception:  # noqa: BLE001, S112 — a table that cannot be read: the answer that reads it says so
             continue
+    if dialect == "duckdb":
+        for (t, c), names in _collations([x for x, ty in sorted(out.items()) if family(ty) == "text" and _collation(ty) is None], rel, rows).items():
+            out[t, c] = f"{out[t, c]} COLLATE {names}"
+    return out
+
+
+def _described(sql: str) -> str:
+    """(name, type) of each column of a statement by SQL Server, which binds it and reads no row."""
+    text = sql.replace("'", "''")
+    return f"SELECT name, system_type_name FROM sys.dm_exec_describe_first_result_set(N'{text}', NULL, 0) ORDER BY column_ordinal"
+
+
+def _collations(texts: Sequence[tuple[str, str]], rel: Callable[[str], str], rows: Callable[[str], Sequence[Any]]) -> dict[tuple[str, str], str]:
+    """The texts that a DuckDB column's collation compares otherwise than as they are written, with its name: asked of the comparison itself, for a view and a query
+    too, and only where something in the database is declared with one."""
+    try:
+        if not texts or not (any(COLLATED.search(rel(t)) for t, _ in texts) or rows("SELECT 1 FROM duckdb_tables() WHERE sql ILIKE '%collate%' LIMIT 1")):
+            return {}
+    except Exception:  # noqa: BLE001 — a proxy that takes its own statements only
+        return {}
+    out = {}
+    for t, c in texts:
+        column = f"(SELECT __r.{duckdb_text(exp.column(c))} FROM {rel(t)} AS __r LIMIT 0)"
+        try:
+            same = rows(f"SELECT {', '.join(f'coalesce({column}, {a}) = {b}' for _, a, b in COLLATIONS)}")[0]
+        except Exception:  # noqa: BLE001, S112 — a table that cannot be read: the answer that reads it says so
+            continue
+        if any(same):
+            out[t, c] = ".".join(name for (name, _, _), yes in zip(COLLATIONS, same, strict=True) if yes)
     return out
 
 

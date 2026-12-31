@@ -34,6 +34,7 @@ class States:
             for r in raw.values():
                 groups.setdefault(r[fact.end], []).append(r)
             to, at = {}, placed(self.data, fact, list(raw.values()))
+            groups.pop(None, None)               # a row without a value of the key is of no key: no row comes after it
             for rs in groups.values():
                 rs.sort(key=lambda r: at[r["__rid"]])
                 to.update({a["__rid"]: instant(b[fact.date]) for a, b in itertools.pairwise(rs)})

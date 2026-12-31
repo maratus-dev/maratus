@@ -13,6 +13,8 @@ claude mcp add measures -- python -m maratus mcp model.yaml shop.duckdb       # 
   "args": ["-m", "maratus", "mcp", "model.yaml", "shop.duckdb"]}}}          # Claude Desktop and others
 ```
 
+Several assistants on one database: a DuckDB server's address in place of the file ([one DuckDB for several](databases.md#one-duckdb-for-several)).
+
 The server has five tools, all read-only:
 
 | Tool | What it gives |
@@ -118,7 +120,7 @@ every row (its fact has no link to a dimension of the request; no cohort of the 
 
 An unknown word gets the nearest names of its kind (a synonym, a word of a description, a close spelling; a request key also
 by MetricFlow's and Cube's words, `metrics`, `group_by`), a dimension a measure cannot reach the dimensions it reaches
-nearest to it (the same column in another role of its table first), a conflict the request without one of the things
+nearest to it (the same column in another role of its table first; a misspelt measure that cannot reach it gets both changes at once), a conflict the request without one of the things
 it names, a window no cohort has lived the latest cohorts that have and a shorter window. In Python `e.alternatives` of
 a `QueryError` (computed when first read) and `engine.nearest(request)`; on the command line `python -m
 maratus nearest model.yaml --request JSON`; the MCP server adds them to a refused `query` and to

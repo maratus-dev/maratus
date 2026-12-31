@@ -6,8 +6,8 @@ import datetime as dt
 from typing import Any
 
 from .calendars import as_date, last_day, moved, trunc, whole_units
-from .nodes import deep, over_dates
-from .vocabulary import GRAINS, PER_GRAIN, PER_OWN, Refused
+from .nodes import deep, over_dates, step_of
+from .vocabulary import GRAINS, PER_GRAIN, PER_OWN, Refused, day_reached
 
 ONE = dt.timedelta(days=1)
 
@@ -100,7 +100,9 @@ class Coverage:
             return values
         life, span, kept, window, _, shift, _ = self.traits(node)
         if life or window or (node[0] == "nest" and over_dates(node)) or any(self.by[j] in self.steps for j in kept):      # not counted on the days of the row
-            return values
+            if node[0] == "nest" or node[1].parallel or self.m.measures[node[1].measure].funnel or self.m.measures[node[1].measure].nested:
+                return values
+            return [v if self.reads_a_row(node[1], names[0], k) else None for k, v in zip(keys, values)]
         i = node[1] if node[0] == "inst" else node[2]
         dated = [j for j in kept if self.by[j] in GRAINS]
         clocks, before = self.clocks(kept), [j for j in kept if self.by[j].startswith(PER_OWN)]
@@ -134,3 +136,83 @@ class Coverage:
             elif first <= shown <= last and (ahead or shown <= known):
                 return True
         return False
+
+    def reads_a_row(self, i, fact: str, k: tuple) -> bool:
+        """Whether the fact has a row on a day from the first to the last the answer row reads of an instance over a life window, a step of life or
+        a window over dates; true of a row that reads no day, or is of no period. Every cohort day of the row is gone through, one by one."""
+        said = tuple((j, k[j]) for j in self.kept(i) if self.by[j] in GRAINS or self.by[j] in self.steps or self.by[j].startswith((PER_OWN, PER_GRAIN, "cohort_")) or j in self.clocks())
+        if any(v is None for _, v in said):
+            return True
+        memo = getattr(self, "memo", None)                    # of this answer alone: another evaluator's period, cohorts or anchor read other days
+        if memo is None:
+            return self._reads_a_row(i, fact, k, [j for j, _ in said])
+        at = ("reads_a_row", i, said, None if self.frame is None else tuple(self.frame[1]))
+        if at not in memo:
+            memo[at] = self._reads_a_row(i, fact, k, [j for j, _ in said])
+        return memo[at]
+
+    def _reads_a_row(self, i, fact: str, k: tuple, said: list[int]) -> bool:
+        f, ent, known = self.m.facts[fact], self.m.entity, self.known(fact)
+        have = sorted({r["date"] for r in self.data.facts(fact, states=False)} - {None})
+        anchor_fact = bool(ent and f.table == ent.table and not f.interval and f.date == (self.moved_anchor(i.anchor) or (ent.anchor if self.each is None else None)))
+        no_cohorts = not i.life and not self.cohort and not any(self.by[j] in self.steps or self.by[j].startswith("cohort_") for j in said)
+        alone = self.role(i) == "event" or anchor_fact or no_cohorts            # a row is a life of its own, on its day; or no life is asked for
+        steps = [j for j in said if self.by[j] in self.steps]
+        forward, span, cohorts = self.later(("inst", i)), self.span(i), bool(i.life or steps)
+        shown = (lambda day: moved(day, -i.shift[0], i.shift[1])) if i.shift else (lambda day: day)
+        window = self.window_of(i, k) if i.window else None
+        ends = [j for j in said if i.window and self.by[j] in GRAINS and (self.frame is None or j in self.frame[1])]
+        if i.window and window is None:                           # a row after the last day known has no window
+            return True
+
+        def dated(day: dt.date) -> bool:
+            """Whether a day of the rows (a cohort day over a life window) is one of the row's calendar keys and in its window."""
+            for j in said:
+                if j in ends or j in steps or self.by[j].startswith("cohort_"):
+                    continue
+                grain = self.by[j].removeprefix(PER_GRAIN).removeprefix(PER_OWN)
+                mine = trunc(grain, day) if self.by[j].startswith(PER_OWN) else shown(day) if j in self.clocks() else trunc(grain, shown(day))
+                if mine != (as_date(k[j]) if j in self.clocks() else k[j]):
+                    return False
+            if window is None:
+                return True
+            at = day if window[2] else shown(day)
+            return (window[0] is None or window[0] <= at) and at <= window[1]
+
+        def asked(day: dt.date) -> bool:
+            """Whether `period` and the measure's own cut hold the day."""
+            at = shown(day)
+            return not (span and not i.window and not span[0] <= at <= span[1]) and not (i.cut and ((i.cut[0] and at < i.cut[0]) or (i.cut[1] and at > i.cut[1])))
+
+        def of_cohort(day: dt.date) -> bool:
+            if any(self.by[j].startswith("cohort_") and trunc(self.by[j][7:], day) != k[j] for j in said) or (self.cohort and not self.cohort[0] <= day <= self.cohort[1]):
+                return False
+            back = day_reached(i.life) if i.life else 0
+            return not cohorts or (day if forward else shown(day)) <= self.known_under(("inst", i), self.as_of - dt.timedelta(days=back), back)
+
+        def counted(day: dt.date) -> bool:
+            closed = i.life and i.life[1] is not None
+            return f.ahead or (day <= known and (closed or not i.shift or i.shift[0] > 0 or shown(day) <= known))
+        first, last = min(have, default=known) - dt.timedelta(days=500), max(known, *have) if f.ahead else known
+        read: list[dt.date] = []
+        ages = (i.life[0], i.life[1]) if i.life else (0, None)
+        for j in steps:                                           # of a step of whole days only its own days are gone through: the others are in none
+            spec = self.steps[self.by[j]]
+            if not isinstance(spec, str):
+                start = k[j] * spec if isinstance(spec, int) else k[j]
+                end = start + spec - 1 if isinstance(spec, int) else next(y for x, y in spec if x == k[j])
+                ages = max(ages[0], start), min((x for x in (ages[1], end) if x is not None), default=None)
+        for n in range((last - first).days + 1):
+            c = first + dt.timedelta(days=n)
+            if not of_cohort(c) or not (asked(c) if cohorts or alone else True) or not (dated(c) if i.life or alone else True):
+                continue
+            if alone:
+                read += [c] if counted(c) else []
+                continue
+            a, b = ages
+            days = [c + dt.timedelta(days=x) for x in range(a, (last - c).days + 1 if b is None else min(b, (last - c).days) + 1)]
+            if b is None and not steps and read:          # an older cohort has read every day this one does
+                break
+            read += [x for x in days if counted(x) and all(step_of(self.steps[self.by[j]], x, c) == k[j] for j in steps)
+                     and (i.life or dated(x)) and (cohorts or asked(x))]
+        return not read or any(min(read) <= x <= max(read) for x in have)

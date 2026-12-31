@@ -14,7 +14,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from .catalog_entities import calendar_keys, entities, entity_lines
+from .dates import _start
 from .formula import Ref, dimensions_of, parse_formula, parse_reference
+from .key_labels import PeriodLabels
 from .model import (
     ENTITY,
     EVERY,
@@ -53,14 +55,15 @@ __all__ = ["base_measures", "catalog", "explain", "markdown", "refs", "request_s
 
 
 def _binned(dim: Dimension) -> dict[str, Any]:
-    """The bins of a dimension in bins, and the labels of listed edges (the bin below the first one is minus infinity)."""
+    """The bins of a dimension in bins (those of one width with how they read), and the labels of listed edges (the bin below the first one is minus infinity)."""
     if dim.peers is not None:
         return {"peers": peers_spec(dim.peers), "agg": dim.peers.agg}
     if not dim.bins:
         return {}
     if isinstance(dim.bins, QuantileBins):
         return {"bins": quantiles_spec(dim.bins)}
-    bins = {"width": dim.bins.width, "from": dim.bins.first} if isinstance(dim.bins, EvenBins) else list(dim.bins)
+    bins = ({"width": dim.bins.width, "from": dim.bins.first, **({"labels": dim.labels} if dim.labels else {})} if isinstance(dim.bins, EvenBins)
+            else list(dim.bins))
     labels = [{"value": k if math.isfinite(k) else "-Infinity", "label": t} for k, t in dim.bin_labels]
     return {"bins": bins, **({"labels": labels} if labels else {})}
 
@@ -228,13 +231,16 @@ def calendar_text(cal: Calendar) -> str:
     """The model's calendar in words: the first day of its weeks, its fiscal year, its retail calendar."""
     words = [f"Weeks start on {WEEKDAYS[cal.week_start].capitalize()}."]
     if cal.fiscal_start is not None:
-        words.append(f"The fiscal year starts on 1 {MONTHS[cal.fiscal_start - 1].capitalize()} (fiscal_quarter, fiscal_year: its first day).")
+        first = dt.date(2026, cal.fiscal_start, 1)
+        words.append(f"The fiscal year starts on 1 {MONTHS[cal.fiscal_start - 1].capitalize()} (fiscal_quarter, fiscal_year: its first day; "
+                     f"the quarter from {first} is {PeriodLabels('fiscal_quarter', cal).label(first)}).")
     if r := cal.retail:
         end = MONTHS[r.year_end - 1].capitalize()
         ending = f"the last week that ends in {end}" if r.year_ends == "last" else f"the week that ends nearest the end of {end}"
         words.append(f"The retail calendar has years of whole weeks from {WEEKDAYS[r.week_start].capitalize()}, each ending with {ending}; "
                      f"quarters of 13 weeks in months of {'-'.join(map(str, r.weeks))} weeks, the 53rd week in the last month "
-                     f"(retail_week ... retail_year: its first day).")
+                     f"(retail_week ... retail_year: its first day; the week from {(week := _start('retail_week', dt.date(2026, 5, 13), cal))} is "
+                     f"{PeriodLabels('retail_week', cal).label(week)}).")
     return " ".join(words)
 
 
@@ -263,10 +269,10 @@ def _lines(model: Model, r: Resolver, indent: str) -> list[str]:
             continue
         _, agg, per = i.per or ("", "", "")
         tree, sub = r.inner(i)
-        rows = ("entity" if per == ENTITY else per if per in GRAINS else f"combination of {per}" if ", " in per else
+        rows = ("entity" if per == ENTITY else per if model.calendar.unit(per) else f"combination of {per}" if ", " in per else
                 f"step of life {per}" if per in model.steps else f"cohort ({per})" if cohort_grain(per) else f"value of {per}")
         # a window over dates on it, or in its formula: at each row's last day, or per a calendar grain at each group's own
-        where = " in the window of each row" if i.windowed else ", each window ending at that period," if i.rolling and any(p in GRAINS for p in per.split(", ")) else ""
+        where = " in the window of each row" if i.windowed else ", each window ending at that period," if i.rolling and any(model.calendar.unit(p) for p in per.split(", ")) else ""
         out.append(f"{indent}{_name(i)}: {agg} over every {rows} with rows{where} of {_formula(sub, tree)}, counted per {rows}")
         out += _lines(model, sub, indent + "  ")
     return out

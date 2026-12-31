@@ -50,6 +50,18 @@ Added (second pass):
   and plan 1.95 s -> 0.06 s, MRR by day 1.62 s -> 0.04 s. The calendar of a long breakdown by day or week is counted from
   its first day instead of written out as thousands of one-row SELECTs, which DuckDB took 11 s to group (by day and
   department, 6,422 days).
+- **Doubles in running totals.** Added at a row's start and taken away at its end, a DOUBLE leaves a remainder: 4.99, 9.99 and 19.99, all ended, gave
+  -3.55e-15 for 0 and -281474976710656 for a ratio over `nullif(mrr, 0)` (411 of 504 orders of three prices out of nine did), and a row of 1e17 that
+  ended took the 1.2 beside it away. Counting the rows in force and answering 0 where there are none would cure the first alone: not 5 and -5 held together
+  beside what has ended, not the lost digits, not NaN, which never leaves a running total. So, by the type of the column in the data profile
+  (number_kinds.py): whole numbers and decimals are added and taken away as before; a double of 0.01 to 10^9 (or 0) is, as a DECIMAL(38, 18): each row
+  is rounded once, so what is taken away is what was added; every other value, and a column whose type nobody told, is added up in blocks of days
+  (builder/state_floats.py). The days read are halved down to one day, a row lies in the one block whose middle it holds over, and a day adds up, of each
+  block it is in, the rows that started by it (left half) or have not ended before it (right half): no subtraction, each row met twice as before, a day
+  read once per halving (17 at most, only where the block has rows). Not taken: decimals alone (no room for 1e17 with 18 places, nor for NaN), blocks
+  alone (the same rows held on two days are added in another order there, so `mrr@delta` of a month in which nothing moved was 1e-12, not 0).
+  2.8 M rows over 6,422 days, 4 threads, DuckDB 2.0.1, before -> after, the machine not idle: by day, prices as DOUBLE 0.27 -> 0.48 s, values under a cent
+  (all in blocks) 0.25 -> 0.59 s, the same with 2,000 lengths of rows 0.28 -> 0.94 s; by month, prices 0.27 -> 0.40 s; decimals and whole numbers: the same statement.
 - **A dimension of a state on several days.** A state read on several days (`touching`, `each_day`, `average`) by a dimension of
   a state reads the dimension at the end of each day, as `closing` reads it on one: the days a row touches in a piece are
   cut at the days where the value in force changes (the spans of the dimension, gaps included, turned into the days at

@@ -59,6 +59,7 @@ from .features import (
 )
 from .features import entity_key as _entity_key
 from .groups_read import keep_read_columns
+from .last_day_sql import mark_row_t
 from .model import Dimension, Fact, Model
 from .notes import Note
 from .one_row import by_key
@@ -357,8 +358,7 @@ def _known(model: Model, facts: list[Fact], day: dt.date, back: int, d: DuckDB, 
 
     def coalesced(f: Fact) -> exp.Expr:
         mark_ = t.cast(t.piece(str(f.watermark)), "DATE") if f.grain is None else grain_mark_t(d, f, day + dt.timedelta(days=back), model.calendar)
-        select = t.select([t.alias(mark_, "__wm", quoted=False)],
-                          t.relation(f"{rel(model.marked(f))} AS {model.marked(f)}") if f.watermark is not None else None)
+        select = mark_row_t([t.alias(mark_, "__wm", quoted=False)], f.watermark, f"{rel(model.marked(f))} AS {model.marked(f)}")
         mark = exp.Subquery(this=select)
         return t.func("coalesce", d.shift_t(mark, -back, "day") if back else mark, lit())
 

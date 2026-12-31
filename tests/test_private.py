@@ -334,3 +334,44 @@ def test_columns_read_by_a_pattern_are_refused_beside_a_private_one(expr):
     with pytest.raises(ModelError, match=r"dimension x: reads columns by .*, which does not name them"):
         build(raw(dimensions={"x": {"table": "customers", "expr": expr}}))
     build(raw(dimensions={"x": {"table": "customers", "expr": "regexp_matches(country, 'D.*')"}}))         # a pattern of a text is none of columns
+
+
+# ---- a list nobody wrote
+
+def _warned(raw: str, *more: str) -> list[str]:
+    con = duckdb.connect()
+    con.execute(TABLES + "".join(more))
+    return [n for n in Engine(build(yaml.safe_load(raw)), con=con).check().notes if "private" in n]
+
+
+def test_check_names_the_columns_that_look_private_where_no_list_is_written():
+    """The shop without its lists: the customers' email and phone are named with the line to write, and written so they are kept and the note is gone. `contact` holds addresses too: a name
+    does not say it. Of a table with a list nothing is said, whatever else it holds."""
+    bare = SHOP.replace("customers: {private: [email, phone]}", "customers: {key: customer_id}").replace(", private: [contact]", "")
+    said, = _warned(bare)
+    assert said.startswith("table customers: email, phone look private by their names, and the table declares no `private`")
+    line = re.search(r"write under `tables`: `(.*?)` \(", said)[1]
+    written = yaml.safe_load(line)
+    assert written == {"customers": {"private": ["email", "phone"]}}
+    model = yaml.safe_load(bare)
+    model["tables"] |= written
+    assert is_private(build(model), "customers", "email") and _warned(yaml.safe_dump(model)) == [] == _warned(SHOP)
+    assert _warned(SHOP.replace("[email, phone]", "[email]")) == []
+
+
+def test_a_name_that_only_holds_the_word_is_not_named():
+    """Whether, when and how many: columns about an address or a phone, not one. A name is read by its last words, and by what its type can hold."""
+    other = """ALTER TABLE orders ADD COLUMN email_sent BOOLEAN; ALTER TABLE orders ADD COLUMN has_phone BOOLEAN; ALTER TABLE orders ADD COLUMN password_changed_at TIMESTAMP;
+               ALTER TABLE orders ADD COLUMN max_token INT; ALTER TABLE orders ADD COLUMN token_count INT; ALTER TABLE orders ADD COLUMN microphone VARCHAR; ALTER TABLE orders ADD COLUMN product_name VARCHAR;"""
+    bare = SHOP.replace(", private: [contact]", "")
+    assert _warned(bare, other) == []
+    mine = 'ALTER TABLE orders ADD COLUMN "buyerEmail" VARCHAR; ALTER TABLE orders ADD COLUMN phone_2 BIGINT; ALTER TABLE orders ADD COLUMN c_first_name VARCHAR; ALTER TABLE orders ADD COLUMN api_token VARCHAR;'
+    said, = _warned(bare, other, mine)
+    assert "`orders: {private: [api_token, buyeremail, c_first_name, phone_2]}`" in said
+
+
+def test_a_table_read_twice_is_named_once():
+    """A role of a table has no list of its own: the line is written on the table."""
+    bare = SHOP.replace("customers: {private: [email, phone]}", "customers: {key: customer_id}\n  payers: {table: customers, key: customer_id}").replace(", private: [contact]", "")
+    said, = _warned(bare)
+    assert said.startswith("table customers:")

@@ -25,8 +25,9 @@
   (they hold on no day), or rows of one entity that hold at once and the answer adds the fact's values up (a sum or an
   average: each is added).
 - ROWS_REPEATED: the fact has rows that repeat another row whole (read by `profile` only): a sum counts them again.
+- ROWS_UNORDERED: rows at one moment that nothing orders, where the answer reads their order (unordered.py).
 - PROFILE_NOT_CHECKED: the profile did not read a fact the answer reads (its budget spent, `profile_seconds=0`, the
-  table not readable), and the answer has a `period` or counts per entity, where the three notes above would speak.
+  table not readable, or written to since it was read), and the answer has a `period` or counts per entity, where the three notes above would speak.
 - Of a fact whose rows the engine makes of another's (groups, changes) DATA_ENDS and DATA_GAP speak of that one's rows: the log.
 - Of a fact on a union both speak of its parts too: one that skipped a period, or ended, where the others have rows (union_reads.py says which the answer counts).
 
@@ -35,16 +36,19 @@ list) is probe.py's `listed`."""
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 
 from .data_gaps import gap_note, part_notes
 from .data_profile import FactData, Profile
 from .dates import _end
+from .gaps_beside import beside_notes
 from .lives_end import lives_end
 from .model import Fact, Model
-from .notes import Note
+from .notes import Note, Unranked
 from .repeated_sums import repeated_notes
 from .request import Compiled
 from .totals_likely import likely_notes
+from .unordered import unordered_notes, unordered_unread
 
 
 def _rows(n: int) -> str:
@@ -61,7 +65,7 @@ def _undated(c: Compiled, name: str, said: str, n: int | None, apart: bool) -> l
     """ROWS_WITHOUT_DATE where the answer counts the fact by the days of its rows: in its `period` (`apart`: not in it, for a value per entity
     alone, which counted up to as_of has these rows), by cohort or by day of life."""
     where = "period" if c.period and not apart else "cohort or day of life" if name in c.in_lives else None
-    return [Note("ROWS_WITHOUT_DATE", f"{said}: {_rows(n)} no date (by the data profile): no "
+    return [Note("ROWS_WITHOUT_DATE", f"{said}: {_rows(n)} no date (by the data profile, over the whole history): no "
                  + ("period holds them, so the answer leaves them out" if where == "period" else f"{where} counts them"))] if n and where else []
 
 
@@ -94,7 +98,7 @@ def _nobodys(model: Model, profile: Profile, c: Compiled, name: str, data: FactD
                          *([f"{_rows(unknown)} a {key} that {own.entity.table if own.entity else 'the entity table'} does not hold"] if unknown else [])])
     ways = [*(["no cohort, life window, trim or value per entity counts them"] if each else []),
             *([f"they have no {', '.join(values)}: a filter or a condition on it leaves them out, a breakdown has them in its empty group"] if values else [])]
-    return [Note("ROWS_WITHOUT_ENTITY", f"{_said(model, model.facts[name])}: {said} (by the data profile): {'; '.join(ways)}")], unread
+    return [Note("ROWS_WITHOUT_ENTITY", f"{_said(model, model.facts[name])}: {said} (by the data profile, over the whole history): {'; '.join(ways)}")], unread
 
 
 def _due(profile: Profile, src: Fact, end: dt.date) -> bool:
@@ -170,6 +174,15 @@ def _parts(model: Model, profile: Profile, c: Compiled, name: str, log: str, sai
     return part_notes(model, c, whole, parts, read, said) if whole is not None and parts and read else []
 
 
+def guests_there(profile: Profile, c: Compiled, notes: Sequence[str]) -> tuple[str, ...]:
+    """The notes without a NOT_RANKED of rows without an entity where the profile counted none in the fact."""
+    def none(note: Unranked) -> bool:
+        data = profile.fact(note.fact)
+        counted = data.unowned if c.entity is None and data is not None else owned[0] if c.entity is not None and (owned := profile.owned(c.entity, note.fact)) is not None else None
+        return note.guests and counted == 0
+    return tuple(n for n in notes if not (isinstance(n, Unranked) and none(n)))
+
+
 def profile_notes(model: Model, profile: Profile, c: Compiled) -> list[Note]:
     """The notes of an answer from the profile (the module's docstring)."""
     out, in_life = lives_end(model, profile, c)
@@ -206,8 +219,9 @@ def profile_notes(model: Model, profile: Profile, c: Compiled) -> list[Note]:
                             "(by the data profile): a sum or a count counts each of them"))
         if name not in apart:
             out += _ends(model, profile, c, f, name, f, data) if name not in in_life else []
-            if (days := profile.days_of(name)) is not None and (gap := gap_note(model, c, days)) is not None:
-                out.append(gap)
+            if (days := profile.days_of(name)) is not None:
+                out += [gap] if (gap := gap_note(model, c, days)) is not None else []
+                out += beside_notes(model, c, days)
             out += _parts(model, profile, c, name, name, name)
         out += _undated(c, name, name, data.undated, apart.get(name, False))
         said, missed = _nobodys(model, profile, c, name, data, by_entity)
@@ -224,6 +238,7 @@ def profile_notes(model: Model, profile: Profile, c: Compiled) -> list[Note]:
     out += _early(model, profile, c)
     out += likely_notes(model, profile.totals, c.told)
     out += repeated_notes(model, profile.repeated_sums, c.told)
+    out += unordered_notes(model, profile.unordered, c)
     snapshots: dict[str, list[str]] = {}
     for fact, measure in c.summed:
         if profile.snapshot(fact) is not None:
@@ -239,4 +254,7 @@ def profile_notes(model: Model, profile: Profile, c: Compiled) -> list[Note]:
     if unread:
         out.append(Note("PROFILE_NOT_CHECKED", f"the data profile did not read {', '.join(unread)}: whether the period runs past its data and whether it has rows "
                         "without a date or an entity is not known; engine.read_profile(con, seconds=...) reads it with a larger budget"))
+    if unsure := unordered_unread(model, [(u.subject, u.why) for u in profile.unchecked if u.kind == "order"], c):
+        out.append(Note("PROFILE_NOT_CHECKED", f"the data profile did not count the rows at one moment of {', '.join(unsure)}: whether two of them stand in no order is not known; "
+                        "`ties` on the fact orders them, engine.read_profile(con, seconds=...) counts them with a larger budget"))
     return out

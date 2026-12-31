@@ -257,6 +257,13 @@
       "$ref": "#/$defs/experiment"
      },
      "description": "A/B tests: who was exposed to which variant when; a request with `experiment` reads one (docs/design/experiments.md)"
+    },
+    "units": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/unit"
+     },
+     "description": "what holds for every measure in a unit: `{EUR: {round: 2}}`, the decimal places money is given with"
     }
    }
   },
@@ -291,6 +298,18 @@
    "required": [
     "fraction"
    ]
+  },
+  "unit": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "round": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 6,
+     "description": "the decimal places of the measures in this unit, as each measure's own `round`, which wins where it is written"
+    }
+   }
   },
   "sample whole": {
    "type": "object",
@@ -455,6 +474,13 @@
     "retail": {
      "$ref": "#/$defs/retail calendar",
      "description": "a calendar of whole weeks (the NRF's 4-5-4); the retail keys are refused without it"
+    },
+    "year_named": {
+     "enum": [
+      "end",
+      "start"
+     ],
+     "description": "which calendar year names a fiscal and a retail year in their labels: the one it ends in, or starts in. The year from February 2026 to January 2027 is `FY2027` by its end (as Power BI's and dbt's examples), `FY2026` by its start (as Looker). When absent, `end` for a fiscal year, `start` for a retail one (the NRF's retail year 2026 starts in February 2026)"
     }
    }
   },
@@ -958,7 +984,7 @@
    "properties": {
     "since": {
      "type": "string",
-     "description": "the date or time the axis counts from (a course's start, an admission)"
+     "description": "the date or time the axis counts from (a course's start, an admission); a row whose entity the table does not hold has none, also under SQL that fills an empty one (`coalesce(started, DATE '2026-01-01')`)"
     },
     "units": {
      "type": "array",
@@ -1011,7 +1037,7 @@
     },
     "until_next": {
      "type": "string",
-     "description": "instead of `to`: the row holds until the next row (by `from`, then `time`) with the same value of this column; the last one is open"
+     "description": "instead of `to`: the row holds until the next row (by `from`, then `time`) with the same value of this column; the last one is open, and so is every row without a value of it"
     },
     "open": {
      "type": "string",
@@ -1124,7 +1150,7 @@
        }
       }
      ],
-     "description": "the order of the rows of one moment (`version`; `[version, amount desc]`), an empty value last either way: read after `date` and `time` by `previous`, `next`, `until_next`, by a first or last value without `ties` of its own and by a fact of `changes` without them; DAX's `ORDERBY` with several columns"
+     "description": "the order of the rows of one moment (`version`; `[version, amount desc]`), an empty value last either way, a column of instants by the instants: read after `date` and `time` by `previous`, `next`, `until_next`, by a first or last value without `ties` of its own and by a fact of `changes` without them; DAX's `ORDERBY` with several columns"
     },
     "row_number": {
      "type": "object",
@@ -1178,7 +1204,7 @@
        "type": "string"
       }
      ],
-     "description": "the last day of the fact's data, read in the statement (Rill's watermark, SQLBI's `DatesWithSales`): `true` is the day of its latest row (of `date`, or `from`), SQL is an aggregate over its table (`max(loaded_at) - INTERVAL 1 DAY`: the last complete day); where it comes before as_of, it is what as_of is for the fact in every rule: its windows, states, shifts and life windows stop there, the cells of a triangle are lived by it, `{as_of}` in a condition is that day, a forecast starts after it; its rows after it are not read and a row of the answer after it is empty for its measures (note `WATERMARK`); false: none, whatever the model's `watermark`"
+     "description": "the last day of the fact's data, read in the statement (Rill's watermark, SQLBI's `DatesWithSales`): `true` is the day of its latest row (of `date`, or `from`), SQL is an aggregate over its table (`max(loaded_at) - INTERVAL 1 DAY`: the last complete day) or a constant (`DATE '2026-02-10'`, `current_date - 1`), and a column outside an aggregate is refused; where it comes before as_of, it is what as_of is for the fact in every rule: its windows, states, shifts and life windows stop there, the cells of a triangle are lived by it, `{as_of}` in a condition is that day, a forecast starts after it; its rows after it are not read and a row of the answer after it is empty for its measures (note `WATERMARK`); false: none, whatever the model's `watermark`"
     },
     "loaded_at": {
      "type": "string",
@@ -1220,7 +1246,7 @@
       "zero",
       "empty"
      ],
-     "description": "what a sum or a count is in a period in which the fact has no row at all, for anybody: `zero`, nothing happened (the note `DATA_GAP` names the periods); `empty`, nothing was loaded (a service that did not report November): its measures are empty there, and so is a share of them. A group without rows in a period that has rows of others is 0 in both. A window over dates and a life window are not changed. For a fact with a `date`; reads the fact's dates once more"
+     "description": "what a sum or a count is in a period in which the fact has no row at all, for anybody: `zero`, nothing happened (the note `DATA_GAP` names the periods); `empty`, nothing was loaded (a service that did not report November): its measures are empty there, and so is a share of them. A group without rows in a period that has rows of others is 0 in both. A window over dates, a life window and a step of life are empty where every day they read is in a gap, and have the value of the days with rows where one is not. For a fact with a `date`; reads the fact's dates once more"
     },
     "ahead": {
      "type": "boolean",
@@ -1722,7 +1748,7 @@
     },
     "expr": {
      "type": "string",
-     "description": "the value; the dimension's own name (a column) when absent; no `{dimension}`; empty for a row whose key finds no row of the table, whatever the expression makes of empty columns (`coalesce(channel, 'unknown')`)"
+     "description": "the value; the dimension's own name (a column) when absent; a field of a column in brackets, `props['plan']` (a STRUCT, MAP or VARIANT), or `props->>'plan'` (JSON), not `props.plan`, which reads as a column of a table `props`; no `{dimension}`; empty for a row whose key finds no row of the table, whatever the expression makes of empty columns (`coalesce(channel, 'unknown')`)"
     },
     "bins": {
      "anyOf": [
@@ -1750,7 +1776,7 @@
        "additionalProperties": false
       }
      ],
-     "description": "puts a number column into bins: the dimension's value is the lower edge of the bin (lower edge in, upper not; below the first listed edge or `from`, minus infinity; an empty value, no bin), as of a dimension from a measure; it sorts and filters by the edge; takes no `values`, `type` or `longest`"
+     "description": "puts a number column into bins: the dimension's value is the lower edge of the bin (lower edge in, upper not; a value a last digit of a double below an edge is on it, so 0.3 is in the bin of 0.3 with `{width: 0.1}`; below the first listed edge or `from`, minus infinity; an empty value, no bin), as of a dimension from a measure; it sorts and filters by the edge; takes no `values`, `type` or `longest`"
     },
     "labels": {
      "anyOf": [
@@ -1768,7 +1794,7 @@
        "minItems": 1
       }
      ],
-     "description": "how the bins of listed edges read (LookML's tier): a text per edge, or made: `integer` (whole values: `0-9`, `10-99`, `100+`), `interval` (`[0, 10)`, `>=100`); the bin below the first edge is `<0`. A row keeps its edge; the labels travel with the answer (`labels`, the text table, the Excel cell, the catalog); a filter takes the edge, not the label"
+     "description": "how the bins read (LookML's tier): a text per edge of listed ones, or made: `integer` (whole values: `0-9`, `10-99`, `100+`), `interval` (`[0, 10)`, `>=100`); the bin below the first edge is `<0`. Bins of one width take `integer` (`{width: 500}`: `0-499`, `500-999`; a whole width) or `interval` (`[0, 500)`), each bin named by its edge, the labels of the bins the answer holds beside it. A row keeps its edge; the labels travel with the answer (`labels`, the text table, the Excel cell, the catalog); a filter takes the edge, not the label"
     },
     "type": {
      "const": "date",
@@ -2038,7 +2064,7 @@
        "minItems": 1
       }
      ],
-     "description": "how the bins of listed edges read, as of a `dimension`"
+     "description": "how the bins read, as of a `dimension`"
     },
     "description": {
      "type": "string",
@@ -2664,7 +2690,7 @@
    "properties": {
     "filters": {
      "type": "object",
-     "description": "as a request's `filters`, without `or` and `and` (a modifier joins conditions in `where`): a list of values or `in`, `not`, `between`, `gt`, `lt`, `starts_with`, `empty`, `every`"
+     "description": "as a request's `filters`, without `or` and `and` (a modifier joins conditions in `where`): a list of values or `in`, `not`, `between`, `gt`, `gte`, `lt`, `lte`, `starts_with`, `ends_with`, `contains`, `case_sensitive`, `empty`, `every`"
     },
     "where": {
      "type": "string",
@@ -3020,7 +3046,7 @@
       "xlsx",
       "parquet"
      ],
-     "description": "what `materialize` writes: a view or a table of the database (re-created; its comment holds the notes, `as_of` and the request on DuckDB and PostgreSQL), or a file in `--out` with the notes inside; `view` when absent"
+     "description": "what `materialize` writes: a view or a table of the database (re-created; its comment holds the notes, `as_of`, the keys its statement reads one row per value (`one_row_per_key`) or relies on (`relies_on_unique`) and the request on DuckDB and PostgreSQL), or a file in `--out` with the notes inside; `view` when absent"
     },
     "description": {
      "type": "string",
@@ -3094,9 +3120,15 @@
       "week",
       "month",
       "quarter",
-      "year"
+      "year",
+      "fiscal_quarter",
+      "fiscal_year",
+      "retail_week",
+      "retail_month",
+      "retail_quarter",
+      "retail_year"
      ],
-     "description": "the fact's date truncated to it; a request by a coarser period (or a `period` of whole periods of it) can read it; `day` when absent"
+     "description": "the fact's date truncated to it; a request by a period made of whole ones (a fiscal year of fiscal quarters), or a `period` of whole ones, can read it; `day` when absent"
     },
     "cohort": {
      "type": "boolean",
@@ -3365,6 +3397,13 @@
       "$ref": "#/$defs/experiment, in a model that extends another"
      },
      "description": "A/B tests: who was exposed to which variant when; a request with `experiment` reads one (docs/design/experiments.md)"
+    },
+    "units": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/unit, in a model that extends another"
+     },
+     "description": "what holds for every measure in a unit: `{EUR: {round: 2}}`, the decimal places money is given with"
     }
    }
   },
@@ -3394,6 +3433,18 @@
     "description": {
      "type": "string",
      "description": "what the sample is for"
+    }
+   }
+  },
+  "unit, in a model that extends another": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "round": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 6,
+     "description": "the decimal places of the measures in this unit, as each measure's own `round`, which wins where it is written"
     }
    }
   },
@@ -3549,6 +3600,13 @@
     "retail": {
      "$ref": "#/$defs/retail calendar, in a model that extends another",
      "description": "a calendar of whole weeks (the NRF's 4-5-4); the retail keys are refused without it"
+    },
+    "year_named": {
+     "enum": [
+      "end",
+      "start"
+     ],
+     "description": "which calendar year names a fiscal and a retail year in their labels: the one it ends in, or starts in. The year from February 2026 to January 2027 is `FY2027` by its end (as Power BI's and dbt's examples), `FY2026` by its start (as Looker). When absent, `end` for a fiscal year, `start` for a retail one (the NRF's retail year 2026 starts in February 2026)"
     }
    }
   },
@@ -4020,7 +4078,7 @@
    "properties": {
     "since": {
      "type": "string",
-     "description": "the date or time the axis counts from (a course's start, an admission)"
+     "description": "the date or time the axis counts from (a course's start, an admission); a row whose entity the table does not hold has none, also under SQL that fills an empty one (`coalesce(started, DATE '2026-01-01')`)"
     },
     "units": {
      "type": "array",
@@ -4070,7 +4128,7 @@
     },
     "until_next": {
      "type": "string",
-     "description": "instead of `to`: the row holds until the next row (by `from`, then `time`) with the same value of this column; the last one is open"
+     "description": "instead of `to`: the row holds until the next row (by `from`, then `time`) with the same value of this column; the last one is open, and so is every row without a value of it"
     },
     "open": {
      "type": "string",
@@ -4183,7 +4241,7 @@
        }
       }
      ],
-     "description": "the order of the rows of one moment (`version`; `[version, amount desc]`), an empty value last either way: read after `date` and `time` by `previous`, `next`, `until_next`, by a first or last value without `ties` of its own and by a fact of `changes` without them; DAX's `ORDERBY` with several columns"
+     "description": "the order of the rows of one moment (`version`; `[version, amount desc]`), an empty value last either way, a column of instants by the instants: read after `date` and `time` by `previous`, `next`, `until_next`, by a first or last value without `ties` of its own and by a fact of `changes` without them; DAX's `ORDERBY` with several columns"
     },
     "row_number": {
      "type": "object",
@@ -4237,7 +4295,7 @@
        "type": "string"
       }
      ],
-     "description": "the last day of the fact's data, read in the statement (Rill's watermark, SQLBI's `DatesWithSales`): `true` is the day of its latest row (of `date`, or `from`), SQL is an aggregate over its table (`max(loaded_at) - INTERVAL 1 DAY`: the last complete day); where it comes before as_of, it is what as_of is for the fact in every rule: its windows, states, shifts and life windows stop there, the cells of a triangle are lived by it, `{as_of}` in a condition is that day, a forecast starts after it; its rows after it are not read and a row of the answer after it is empty for its measures (note `WATERMARK`); false: none, whatever the model's `watermark`"
+     "description": "the last day of the fact's data, read in the statement (Rill's watermark, SQLBI's `DatesWithSales`): `true` is the day of its latest row (of `date`, or `from`), SQL is an aggregate over its table (`max(loaded_at) - INTERVAL 1 DAY`: the last complete day) or a constant (`DATE '2026-02-10'`, `current_date - 1`), and a column outside an aggregate is refused; where it comes before as_of, it is what as_of is for the fact in every rule: its windows, states, shifts and life windows stop there, the cells of a triangle are lived by it, `{as_of}` in a condition is that day, a forecast starts after it; its rows after it are not read and a row of the answer after it is empty for its measures (note `WATERMARK`); false: none, whatever the model's `watermark`"
     },
     "loaded_at": {
      "type": "string",
@@ -4279,7 +4337,7 @@
       "zero",
       "empty"
      ],
-     "description": "what a sum or a count is in a period in which the fact has no row at all, for anybody: `zero`, nothing happened (the note `DATA_GAP` names the periods); `empty`, nothing was loaded (a service that did not report November): its measures are empty there, and so is a share of them. A group without rows in a period that has rows of others is 0 in both. A window over dates and a life window are not changed. For a fact with a `date`; reads the fact's dates once more"
+     "description": "what a sum or a count is in a period in which the fact has no row at all, for anybody: `zero`, nothing happened (the note `DATA_GAP` names the periods); `empty`, nothing was loaded (a service that did not report November): its measures are empty there, and so is a share of them. A group without rows in a period that has rows of others is 0 in both. A window over dates, a life window and a step of life are empty where every day they read is in a gap, and have the value of the days with rows where one is not. For a fact with a `date`; reads the fact's dates once more"
     },
     "ahead": {
      "type": "boolean",
@@ -4732,7 +4790,7 @@
     },
     "expr": {
      "type": "string",
-     "description": "the value; the dimension's own name (a column) when absent; no `{dimension}`; empty for a row whose key finds no row of the table, whatever the expression makes of empty columns (`coalesce(channel, 'unknown')`)"
+     "description": "the value; the dimension's own name (a column) when absent; a field of a column in brackets, `props['plan']` (a STRUCT, MAP or VARIANT), or `props->>'plan'` (JSON), not `props.plan`, which reads as a column of a table `props`; no `{dimension}`; empty for a row whose key finds no row of the table, whatever the expression makes of empty columns (`coalesce(channel, 'unknown')`)"
     },
     "bins": {
      "anyOf": [
@@ -4757,7 +4815,7 @@
        "additionalProperties": false
       }
      ],
-     "description": "puts a number column into bins: the dimension's value is the lower edge of the bin (lower edge in, upper not; below the first listed edge or `from`, minus infinity; an empty value, no bin), as of a dimension from a measure; it sorts and filters by the edge; takes no `values`, `type` or `longest`"
+     "description": "puts a number column into bins: the dimension's value is the lower edge of the bin (lower edge in, upper not; a value a last digit of a double below an edge is on it, so 0.3 is in the bin of 0.3 with `{width: 0.1}`; below the first listed edge or `from`, minus infinity; an empty value, no bin), as of a dimension from a measure; it sorts and filters by the edge; takes no `values`, `type` or `longest`"
     },
     "labels": {
      "anyOf": [
@@ -4775,7 +4833,7 @@
        "minItems": 1
       }
      ],
-     "description": "how the bins of listed edges read (LookML's tier): a text per edge, or made: `integer` (whole values: `0-9`, `10-99`, `100+`), `interval` (`[0, 10)`, `>=100`); the bin below the first edge is `<0`. A row keeps its edge; the labels travel with the answer (`labels`, the text table, the Excel cell, the catalog); a filter takes the edge, not the label"
+     "description": "how the bins read (LookML's tier): a text per edge of listed ones, or made: `integer` (whole values: `0-9`, `10-99`, `100+`), `interval` (`[0, 10)`, `>=100`); the bin below the first edge is `<0`. Bins of one width take `integer` (`{width: 500}`: `0-499`, `500-999`; a whole width) or `interval` (`[0, 500)`), each bin named by its edge, the labels of the bins the answer holds beside it. A row keeps its edge; the labels travel with the answer (`labels`, the text table, the Excel cell, the catalog); a filter takes the edge, not the label"
     },
     "type": {
      "const": "date",
@@ -5022,7 +5080,7 @@
        "minItems": 1
       }
      ],
-     "description": "how the bins of listed edges read, as of a `dimension`"
+     "description": "how the bins read, as of a `dimension`"
     },
     "description": {
      "type": "string",
@@ -5610,7 +5668,7 @@
    "properties": {
     "filters": {
      "type": "object",
-     "description": "as a request's `filters`, without `or` and `and` (a modifier joins conditions in `where`): a list of values or `in`, `not`, `between`, `gt`, `lt`, `starts_with`, `empty`, `every`"
+     "description": "as a request's `filters`, without `or` and `and` (a modifier joins conditions in `where`): a list of values or `in`, `not`, `between`, `gt`, `gte`, `lt`, `lte`, `starts_with`, `ends_with`, `contains`, `case_sensitive`, `empty`, `every`"
     },
     "where": {
      "type": "string",
@@ -5918,7 +5976,7 @@
       "xlsx",
       "parquet"
      ],
-     "description": "what `materialize` writes: a view or a table of the database (re-created; its comment holds the notes, `as_of` and the request on DuckDB and PostgreSQL), or a file in `--out` with the notes inside; `view` when absent"
+     "description": "what `materialize` writes: a view or a table of the database (re-created; its comment holds the notes, `as_of`, the keys its statement reads one row per value (`one_row_per_key`) or relies on (`relies_on_unique`) and the request on DuckDB and PostgreSQL), or a file in `--out` with the notes inside; `view` when absent"
     },
     "description": {
      "type": "string",
@@ -5985,9 +6043,15 @@
       "week",
       "month",
       "quarter",
-      "year"
+      "year",
+      "fiscal_quarter",
+      "fiscal_year",
+      "retail_week",
+      "retail_month",
+      "retail_quarter",
+      "retail_year"
      ],
-     "description": "the fact's date truncated to it; a request by a coarser period (or a `period` of whole periods of it) can read it; `day` when absent"
+     "description": "the fact's date truncated to it; a request by a period made of whole ones (a fiscal year of fiscal quarters), or a `period` of whole ones, can read it; `day` when absent"
     },
     "cohort": {
      "type": "boolean",

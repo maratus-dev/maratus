@@ -13,13 +13,14 @@ from .builder.clock import of_instants
 from .builder.lookups import _adds
 from .builder.sql import agg_t
 from .calc_words import _calc
+from .calcs_along import dated
 from .dates import splits
 from .dialect import DuckDB
 from .each import started
 from .errors import Conflict
 from .formula import build as build_formula
 from .formula import parse_formula, parse_reference
-from .model import ENTITY, GRAINS, Measure, Model, cohort_grain
+from .model import ENTITY, Measure, Model, cohort_grain
 from .model.splits import CANCELLED, SIZE
 from .moved_groups import row_keys_t, unmoved
 from .notes import Note
@@ -58,7 +59,7 @@ def _groups_query(model: Model, q: Query, b: _Builder, i: Inst, x: Measure, of: 
     js = b.kept(i)
     keys = [q.by[j] for j in js if not (i.own_days and b.by[j].kind == "date")]       # those are told by the day, once it is moved
     ends = [keys[j] for j in frame[1]] if frame else []         # the answer's periods the windows end in: not groups
-    pers = [PER_ENTITY if per == ENTITY else PER_OWN + per if i.shift and not i.own_days and per in GRAINS and splits(per, i.shift) else PER_GRAIN + per if per in ends else per
+    pers = [PER_ENTITY if per == ENTITY else PER_OWN + per if i.shift and not i.own_days and model.calendar.unit(per) and splits(per, i.shift) else PER_GRAIN + per if per in ends else per
             for per in x.pers]
     added = [per for per in pers if per not in keys]
     held = [j for j in (other[1] if other else ()) if q.by[j] in pers]
@@ -237,16 +238,18 @@ def _group_shares(model: Model, q: Query, tables: dict[str, str], dialect: DuckD
 
 def _along_per(model: Model, x: Measure, keys: list[str]) -> None:
     """Refuses a nested measure per a step of life (or an axis) over a formula that goes along the rows (running, payback,
-    ...) in a breakdown by another step or axis: the inner statement's calculations go along the first step of its keys,
-    which would be the answer's, not `per` (`payback_month` per life_month by life_week: a payback along the weeks of
-    each month of life)."""
+    ...) in a breakdown by another step or axis that the step of `per` does not tell: the inner statement's calculations would go along
+    the answer's, not `per` (`payback_month` per life_month by life_week). By a longer step (the quarter of those months) it is a label of the group."""
     if x.of is None or not _along_rows(model, str(x.of)):
         return
     steps = [k for k in x.pers if k not in (ENTITY,) and not cohort_grain(k) and inner_key(model, k).kind in ("life", "axis")]
     other = [k for k in keys if k not in steps and inner_key(model, k).kind in ("life", "axis")]
-    if steps and other:
+    laid = [inner_key(model, k) for k in dict.fromkeys([*keys, *(k for k in x.pers if k != ENTITY)])]
+    at = [laid[j].name for j in dated(laid, model.calendar)]
+    if steps and other and not set(at) <= set(steps):
         raise Conflict(f"{x.name} is counted per {steps[0]} over {x.of}, which goes along the rows of {steps[0]} (running, payback, ...): "
-                       f"by {other[0]} as well, it would go along {other[0]}; leave {other[0]} out of `by`")
+                       f"by {other[0]} as well, " + (f"it would go along {at[0]}" if len(at) == 1 else f"{' and '.join(at)} cut each other") +
+                       f"; leave {other[0]} out of `by`")
 
 
 def _along_rows(model: Model, ref: str) -> bool:

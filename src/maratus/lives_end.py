@@ -82,14 +82,14 @@ def _last_cohort(model: Model, profile: Profile) -> dt.date | None:
 
 
 def _notes(end: dt.date, at: _Told, as_of: dt.date) -> list[Note]:
-    where = f"the data of {', '.join(at.facts)} ends on {end} (the day of its latest row, by the data profile), before as_of ({as_of})"
+    where = f"the data of {', '.join(at.facts)} ends on {end} (its latest row, by the data profile), before as_of ({as_of})"
     out = []
     if at.windows:
         days = dict.fromkeys(at.windows.values())
         cohorts = ", ".join(f"after {day}" + (f" ({', '.join(n for n, d in at.windows.items() if d == day)})" if len(days) > 1 else "") for day in days)
-        out.append(Note("DATA_ENDS", f"{', '.join(at.measures)}: {where}: the cohorts {cohorts} are shown as if they had lived the whole window, and the days they lived after {end} are "
-                        "not loaded: their values are not final; `as_of: data` leaves such cohorts out"))
+        out.append(Note("DATA_ENDS", f"{', '.join(at.measures)}: not final for the cohorts {cohorts}: {where}, so their window is not loaded whole; `as_of: data` leaves "
+                        "them out"))
     if at.steps:
-        out.append(Note("DATA_ENDS", f"{', '.join(at.stepped)} by {', '.join(at.steps)}: {where}: the steps of a cohort that reach past {end} are 0 or not final because their days are not "
-                        "loaded, not because nothing happened; `as_of: data` shows only the steps the data holds whole"))
+        out.append(Note("DATA_ENDS", f"{', '.join(at.stepped)} by {', '.join(at.steps)}: 0 or not final in the steps of a cohort that reach past {end}: {where}, so their days are not loaded; "
+                        "`as_of: data` shows only the steps the data holds whole"))
     return out

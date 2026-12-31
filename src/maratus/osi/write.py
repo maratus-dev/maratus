@@ -37,6 +37,7 @@ from .sql import DUCKDB, duck, ossie, parse, portable
 VERSION = "0.3.0.dev0"
 VENDOR = "MARATUS"       # the vendor_name of this library's extensions (extensions/vendors.md: free-form, upper case)
 FORMAT = 1                          # the version of what the extensions hold
+CAVEAT = "Caveat: "                 # how a caveat begins among the instructions of `ai_context`: read back as one, which another tool's instructions are not
 OWN = ("measures", "dimensions")    # the sections whose portable entries the core holds; the rest is kept whole
 OSSIE_AGG = {"sum": "SUM", "count": "COUNT", "count_distinct": "COUNT", "min": "MIN", "max": "MAX", "avg": "AVG", "median": "MEDIAN", "stddev": "STDDEV"}
 SECTIONS = {         # what the format has no form for, section by section of a model
@@ -52,10 +53,11 @@ SECTIONS = {         # what the format has no form for, section by section of a 
     "samples": "stored samples of the entities",
     "parameters": "parameters (values a request chooses)",
     "min_group": "the merging of small groups",
+    "units": "the decimal places of the measures in a unit",
     "watermark": "the last day of each fact's data",
     "as_of_lag": "the day a request is answered as of",
 }
-FIELD_KEYS = ("name", "expression", "dimension", "description", "ai_context", "nonportable_extensions")
+FIELD_KEYS = ("name", "expression", "datatype", "dimension", "description", "ai_context", "nonportable_extensions")
 DUCK_AGG = {**{k: v.lower() for k, v in OSSIE_AGG.items()}, "stddev": "stddev_samp"}
 OWN_CLOCK = "reads a column of time on a clock of its own (`zone` of its table), a column this library makes"
 
@@ -112,7 +114,7 @@ def described(out: dict[str, Any], entry: dict[str, Any], questions: bool = Fals
         out["description"] = str(entry["description"])
     ctx: dict[str, Any] = {k: [str(x) for x in entry[w]] for k, w in (("synonyms", "synonyms"), ("examples", "questions")) if entry.get(w) and (questions or w == "synonyms")}
     if entry.get("caveat"):       # for a reader of the core without this library's extension, which holds it as written
-        ctx["instructions"] = str(entry["caveat"])
+        ctx["instructions"] = CAVEAT + str(entry["caveat"])
     if ctx:
         out["ai_context"] = ctx
     return out
@@ -127,12 +129,18 @@ class _Dataset:
         self.plain: dict[str, str] = {}          # a column -> the field that is it, unchanged
         self.metrics: list[dict[str, Any]] = []
         self.taken: set[str] = set()             # names of metrics, reserved before the fields
+        self.date: str | None = None             # the field that dates the rows: the first of the time fields
+        self.days: list[str] = []                # the dimensions whose values are dates
+        self.caveats: list[str] = []             # of the facts on the table
 
     def add_field(self, name: str, tree: exp.Expr, ext: dict[str, Any], entry: dict[str, Any] | None = None) -> None:
         """A field; a dimension of the model marked `dimension` (as Snowflake marks its dimensions), a column not."""
         field = described({"name": name, "expression": expression(tree)}, entry or {})
         if entry is not None:
             field["dimension"] = {"is_time": False}
+            if entry.get("type") == "date":
+                field["datatype"] = "Date"
+                self.days.append(name)
         field["nonportable_extensions"] = extension(ext)
         self.fields[name] = field
         if isinstance(tree, exp.Column) and not tree.table:
@@ -149,13 +157,18 @@ class _Dataset:
         name = self.plain[col]
         if time:
             self.fields[name]["dimension"] = {"is_time": True}
+            self.date = self.date or name
         return name
 
     def document(self, key: str | None) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "source": self.source}
         if key is not None:
             out["primary_key"] = [self.column(key)]
-        ranked = sorted(self.fields.values(), key=lambda f: (f["name"] != (out.get("primary_key") or [None])[0], "dimension" not in f))
+        described(out, {"caveat": " ".join(self.caveats)})
+        if self.date is not None or not self.metrics:        # else the first of them would date the rows of a fact without a date column
+            for name in self.days:
+                self.fields[name]["dimension"] = {"is_time": True}
+        ranked = sorted(self.fields.values(), key=lambda f: (f["name"] != (out.get("primary_key") or [None])[0], f["name"] != self.date, "dimension" not in f))
         out["fields"] = [{k: f[k] for k in FIELD_KEYS if k in f} for f in ranked]
         if self.metrics:
             out["metrics"] = self.metrics
@@ -383,11 +396,14 @@ class _Writer:
         """The columns of the facts' dates, entities and joins as fields (the dates as time fields, each fact's own
         date first: a reader without this library's extension dates a dataset's metrics by its first time field)."""
         for f in self.facts:
+            if f.caveat and f.caveat not in self.sets[f.table].caveats:
+                self.sets[f.table].caveats.append(f.caveat)
             if not f.interval and f.date and _plain(f.date):      # a fact without a date has none to show; SQL is in the extension, no field
                 self.sets[f.table].column(f.date, time=True)
         for f in self.facts:
             ds = self.sets[f.table]
-            for col in (*(c for _, c in f.dates), f.time, *([f.date, f.end if f.until != 'until_next' else None] if f.interval else [])):
+            others = [] if f.date and not f.interval and not _plain(f.date) else [c for _, c in f.dates]      # beside a date by SQL another date would be the first, and date the rows
+            for col in (*others, f.time, *([f.date, f.end if f.until != 'until_next' else None] if f.interval else [])):
                 if col and _plain(col):
                     ds.column(col, time=True)
 

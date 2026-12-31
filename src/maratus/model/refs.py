@@ -49,6 +49,8 @@ Unit = Grain | FiscalGrain | RetailGrain                         # a calendar pe
 FISCAL_GRAINS: tuple[FiscalGrain, ...] = ("fiscal_quarter", "fiscal_year")
 RETAIL_GRAINS: tuple[RetailGrain, ...] = ("retail_week", "retail_month", "retail_quarter", "retail_year")
 UNIT_OF: dict[str, Unit] = {**GRAIN_OF, **{g: g for g in FISCAL_GRAINS}, **{g: g for g in RETAIL_GRAINS}}   # every unit by its name; the model's calendar says which it has
+DAYS_IN: dict[Unit, int] = {"day": 1, "week": 7, "retail_week": 7, "month": 30, "retail_month": 30, "quarter": 91, "fiscal_quarter": 91, "retail_quarter": 91,
+                            "year": 365, "fiscal_year": 365, "retail_year": 365}       # about how many days a period has: which of two is the coarser
 UNSHIFTED: tuple[Unit, ...] = ("retail_month", "retail_quarter")    # periods of unequal weeks: no shift or last(n, unit) by them (not built)
 FIXED: tuple[Unit, ...] = ("day", "week", "retail_week")          # units that move every date by the same days (nothing to clamp at a month's end)
 UNIT_WORDS = "|".join(UNIT_OF)                                   # in the grammar of shift(n, unit), last(n, unit), to_date(unit)
@@ -542,9 +544,10 @@ def stage_grain(name: str) -> Grain | None:
 LIFECYCLE = "lifecycle_"            # the prefix of the lifecycle keys (PostHog's lifecycle)
 
 
-def cohort_grain(name: str) -> Grain | None:
-    """cohort_month -> month: a key of a nested measure's `per`, the period of the cohort date (the average cohort)."""
-    return GRAIN_OF.get(name[len(COHORT):]) if name.startswith(COHORT) else None
+def cohort_grain(name: str) -> Unit | None:
+    """cohort_month -> month: a key of a nested measure's `per`, the period of the cohort date (the average cohort); of the model's fiscal year or
+    retail calendar too (cohort_fiscal_quarter), which the model was checked to have when it was loaded."""
+    return UNIT_OF.get(name[len(COHORT):]) if name.startswith(COHORT) else None
 
 
 def life_grain(name: str) -> str | None:

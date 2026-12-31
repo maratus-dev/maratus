@@ -269,7 +269,7 @@ def compile_features(model: Model, request: Mapping[str, Any], dates: Any = None
         if AS_OF in q.by:
             raise QueryError(f"by: {AS_OF} is the key of the date of a feature table; a dimension of that name cannot be a key next to it")
         asked.append(values_only(q, exact=False))
-        c = compile_query(model, asked[-1], tables, each, dict(rollups) if rollups is not None else None)   # a rollup's days cut by the date
+        c = compile_query(model, asked[-1], tables, each, rollups if rollups is None or isinstance(rollups, dict) else dict(rollups))   # a rollup's days cut by the date
         used += [u for u in c.rollups if u not in used]
         columns, keys = (AS_OF, *c.columns), (AS_OF, *c.keys)
         notes += [n for n in _noted(c.notes) if n not in notes]

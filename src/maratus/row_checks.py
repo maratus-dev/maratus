@@ -10,9 +10,11 @@ from .builder.samples import single
 from .formula import parse_reference
 from .model import Model
 from .notes import NoteCode
-from .request import Query
+from .request import Query, subtotaled
 from .resolve import Inst, Resolver
+from .rounding import places_asked
 from .row_notes import RowChecks, ShareKind
+from .whole_numbers import round_of
 
 COUNTS = ("count", "count_distinct")
 # a name (or a description) with one of these words says that the measure is a part of a whole; with "per" it is so many of one for one of another
@@ -101,6 +103,40 @@ def _distinct(model: Model, i: Inst | None) -> bool:
     return x.agg == "count_distinct" and x.on is None
 
 
+def _is_number(e: exp.Expr) -> bool:
+    n = e.unnest()
+    return isinstance(n, exp.Literal) and not n.is_string
+
+
+def _adds_up(model: Model, e: exp.Expr, insts: dict[Inst, str]) -> bool:
+    """Whether a measure's value in a total is the sum of its values in the rows: sums and counts of rows, added, subtracted, times or over a number."""
+    if (i := single(e, insts)) is not None:
+        x = model.measures[i.measure]
+        return x.agg in ("sum", "count") and x.on is None and not (i.per or i.trim or i.over_dates or i.whole) and i.keep is None
+    match e:
+        case exp.Paren() | exp.Neg():
+            return _adds_up(model, e.this, insts)
+        case exp.Add() | exp.Sub():
+            return _adds_up(model, e.this, insts) and _adds_up(model, e.expression, insts)
+        case exp.Mul() if _is_number(e.this):
+            return _adds_up(model, e.expression, insts)
+        case exp.Mul() | exp.Div():
+            return _is_number(e.expression) and _adds_up(model, e.this, insts)
+        case _:
+            return False
+
+
+def _rounded_sum(model: Model, r: Resolver, name: str) -> int | None:
+    """The places a sum is rounded to in the answer, by its measure's `round` or by a formula that is `round(x, n)`; None for a measure that is not rounded, or no sum."""
+    e = r.ref(name)
+    n = places_asked(model, name)
+    while isinstance(e, exp.Paren) and round_of(e) is None:
+        e = e.this
+    if (written := round_of(e)) is not None:
+        e, n = written[0], written[1] if n is None else min(n, written[1])
+    return n if n is not None and _adds_up(model, e, r.insts) else None
+
+
 def row_checks(model: Model, q: Query, r: Resolver, said: Collection[NoteCode]) -> RowChecks:
     """`r`: a resolver of the request; `said`: the codes of the notes its answer has already."""
     # the rows of a bridge are said to add up to more (MANY_VALUES); an approximate count's rows may, by its error alone
@@ -108,6 +144,9 @@ def row_checks(model: Model, q: Query, r: Resolver, said: Collection[NoteCode]) 
     distinct = [n for n in q.measures if _distinct(model, single(r.ref(n), r.insts))] if adding else []
     # `having` and `limit` leave rows out that the total counts: another difference
     weighed = [(n, k) for n in q.measures if (k := _share_keys(model, q, r.ref(n), {a: i for i, a in r.insts.items()}))] if q.totals and not (q.having or q.limit or q.shown) else []
+    # rows a total counts and the answer does not show: another difference again
+    whole = (q.totals or subtotaled(q)) and not ((q.having or (q.limit and not q.others)) and not q.shown) and not {"MANY_VALUES", "TOTALS_WIDER"} & set(said)
+    rounded = tuple((n, places) for n in q.measures if (places := _rounded_sum(model, r, n)) is not None) if whole else ()
     shares: list[tuple[str, ShareKind]] = []
     started: list[tuple[str, str]] = []
     for name in q.measures:
@@ -122,4 +161,4 @@ def row_checks(model: Model, q: Query, r: Resolver, said: Collection[NoteCode]) 
             e = r.ref(name)
             if _quotient_of_counts(model, e, {a: i for i, a in r.insts.items()}):
                 shares.append((name, "counts"))
-    return RowChecks(tuple(shares), tuple(started), tuple(distinct), tuple(weighed))
+    return RowChecks(tuple(shares), tuple(started), tuple(distinct), rounded, q.by if rounded else (), tuple(weighed))

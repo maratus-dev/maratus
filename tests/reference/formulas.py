@@ -5,11 +5,10 @@ import re
 from typing import Any
 
 from .calculator import calc, divided
-from .calendars import moved
 from .forecast_math import ANOMALY_CALL, BACKTEST_CALL, FORECAST_CALL, words_after
 from .nodes import deep, windowed_nest
 from .rounding import places, rounded
-from .vocabulary import FIXED, Refused
+from .vocabulary import FIXED, GRAINS, Refused
 
 
 class Formulas:
@@ -24,6 +23,13 @@ class Formulas:
         if self.estimates and (node[0] in ("inst", "nest") or self.anchored(node) is not None):
             out = [None if k in self.estimates else v for k, v in zip(keys, out)]
         return out
+
+    def past_plan(self, keys: list[tuple], ignored) -> set[tuple]:
+        """The rows a forecast adds past `period`: no days a plan is counted on (one that ignores `period` is)."""
+        if self.period is None or self.filled() == self.period or "period" in ignored:
+            return set()
+        dated = [j for j, d in enumerate(self.names()) if d in GRAINS]
+        return {k for k, told in zip(keys, self.with_told(keys)) if any(told[j] is not None and told[j] > self.period[1] for j in dated)}
 
     def _evaluate(self, node, keys: list[tuple]) -> list[Any]:
         if self.only is not None and self.merging is not None and node[0] == "inst":
@@ -50,15 +56,14 @@ class Formulas:
             (_, agg, _), ctx = node[1], node[2]
             vals, kept = self.nest_values(node, keys), self.nest_kept(ctx)
             zero = 0 if agg in ("sum", "count") else None
-            late = set() if self.nest_ahead(node) else self.late | self.after          # groups of a plan are there after as_of too
+            late = self.past_plan(keys, ctx.ignore) if self.nest_ahead(node) else self.late | self.after          # groups of a plan are there after as_of too
             if windowed_nest(node):        # as a windowed measure: its value in any row, empty where nothing is known
                 out = self.nest_unknown(node, keys, [vals.get(tuple(k[j] for j in kept), zero) for k in keys])
             else:
                 out = [vals.get(tuple(k[j] for j in kept), None if k in late and len(kept) == len(self.by) else zero) for k in keys]
             if ctx.shift and ctx.shift[1] not in FIXED and not windowed_nest(node):    # no day before (30 March, a month back): empty
-                n, unit = ctx.shift
-                days = [j for j in kept if self.by[j] in ("day", "cohort_day")]
-                out = [None if any(k[j] is not None and moved(moved(k[j], n, unit), -n, unit) != k[j] for j in days) else v for k, v in zip(keys, out)]
+                days = [*(j for j in kept if self.by[j] in ("day", "cohort_day")), *self.told_days(kept)]
+                out = [None if self.no_day(k, days, tuple(ctx.shift)) else v for k, v in zip(self.with_told(keys), out)]
             return self.nest_too_young(node, keys, out)
         if node[0] == "inst" and node[1].window:
             if self.is_empty(node[1]):
@@ -71,7 +76,7 @@ class Formulas:
                 return [None] * len(keys)
             zero = 0 if (i.per[1] if i.per else self.m.measures[i.measure].agg) in ("sum", "count", "count_distinct", "covered time") else None
             whole = len(self.kept(i)) == len(self.by)
-            after = set() if self.m.facts[self.m.measures[i.measure].fact].ahead else self.late | (self.after if not self.state(i) else set())
+            after = self.past_plan(keys, i.ignore) if self.m.facts[self.m.measures[i.measure].fact].ahead else self.late | (self.after if not self.state(i) else set())
             out = [groups.get(self.project(i, k), None if whole and k in after else zero) for k in keys]   # rows there: their value
             out = self.too_young(i, keys, self.unknown(i, keys, self.no_day_before(i, keys, out)))
             if self.blank:                                   # a dimension from a measure: an entity the base measure leaves out
@@ -126,6 +131,10 @@ class Formulas:
         for m in re.finditer(r"(?<![\w.])shrunk\((__m\d+),\s*(__m\d+)((?:\s*,\s*\w+)*)\s*\)", expr, re.IGNORECASE):
             names.append(f"__w{len(names)}")
             within = tuple(w.strip() for w in m[3].split(",")[1:]) or None
+            if within is not None and "all" in within:        # every row of the answer
+                if len(within) > 1:
+                    raise Refused("shrunk over every row and within a key")
+                within = ()
             cols.append([None] * len(keys) if self.merging is not None else self.shrunk(cols[names.index(m[1])], cols[names.index(m[2])], keys, within))
             expr = expr.replace(m[0], names[-1], 1)
         for m in FORECAST_CALL.finditer(expr):

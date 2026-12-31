@@ -31,13 +31,21 @@ COUNTS = ("count", "count_distinct")
 SIGNED_AGGS = ("sum", "avg", "min", "max", "median", "mode")     # their value is never negative when every value is not
 
 
-def signed(model: Model, profile: Profile | None) -> Model:
+def signed(model: Model, profile: Profile | None, entity: str | None = None) -> Model:
     """The model with the sums the data profile found never negative marked so (`never_negative`), for the intervals
-    to keep within the range; the model itself when the profile says nothing more."""
+    to keep within the range, and each fact's rows without an entity counted (`guests`); the model itself when the profile says nothing more."""
     found = set(profile.never_negative) if profile is not None else set()
     marked = {n: replace(x, never_negative=True) for n, x in model.measures.items() if n in found and not x.never_negative}
-    others = {n: signed(m, profile) for n, m in model.entities.items()}
-    return replace(model, measures={**model.measures, **marked}, entities=others) if marked else model
+    counted = {n: replace(f, guests=k) for n, f in model.facts.items() if profile is not None and f.entity and (k := _guests(profile, f.of or n, entity)) is not None}
+    others = {n: signed(m, profile, n) for n, m in model.entities.items()}
+    return replace(model, measures={**model.measures, **marked}, facts={**model.facts, **counted}, entities=others) if marked or counted or others else model
+
+
+def _guests(profile: Profile, fact: str, entity: str | None) -> int | None:
+    """The rows of the fact without the entity (one of `entities`, or the model's own) as the profile counted them; None: not counted."""
+    if entity is not None:
+        return None if (counted := profile.owned(entity, fact)) is None else counted[0]
+    return None if (data := profile.fact(fact)) is None else data.unowned
 
 
 def _values_never_negative(x: Measure, agg: str) -> bool:

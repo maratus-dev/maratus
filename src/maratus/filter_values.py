@@ -57,10 +57,10 @@ def _same(a: Any, b: Any) -> bool:
 
 def refuse_label(dim: Dimension, a: Allowed, at: str) -> None:
     """A filter value that is a label of the dimension's bins: the dimension's values are the lower edges."""
-    edges = {label: edge for edge, label in dim.bin_labels}
+    edges, made = {label: edge for edge, label in dim.bin_labels}, dim.width_labels
     for v in (*(a.one_of or ()), *(a.none_of or ()), *(a.between or ()), a.above, a.below):
-        if isinstance(v, str) and v in edges:
-            hint = "lt the first edge" if math.isinf(edges[v]) else f"the bin's lower edge, {edges[v]}"
+        if isinstance(v, str) and (edge := edges.get(v) if made is None else made.edge(v)) is not None:
+            hint = "lt the first edge" if math.isinf(edge) else f"the bin's lower edge, {edge:g}" if made is not None else f"the bin's lower edge, {edge}"
             raise QueryError(f"{at}: {dim.name}: {v!r} is the label of a bin; filter by {hint}")
 
 

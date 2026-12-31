@@ -175,9 +175,9 @@ def test_run_sends_one_statement_with_the_probe(con):
     assert got.rows == tuple(tuple(r) for r in con.execute(compiled.sql).fetchall())
 
 
-@pytest.mark.parametrize("filters", [{"orders_d7": {"between": [1, 2]}}, {"plan_then": "pro"}, {"segment": "vip"}, {"month": "2026-01"}])
+@pytest.mark.parametrize("filters", [{"orders_d7": {"between": [1, 2]}}, {"segment": "vip"}, {"month": "2026-01"}])
 def test_dimensions_without_rows_of_their_own_are_not_probed(filters):
-    """A dimension from a measure, of a state, behind a bridge, a calendar key: no probe (the statement is the answer's)."""
+    """A dimension from a measure, behind a bridge, a calendar key: no probe (the statement is the answer's)."""
     try:
         compiled = shop_engine("duckdb").compile({"measures": ["orders"], "filters": filters})
     except Exception as e:      # noqa: BLE001 — a calendar key is no filter of `filters`: refused, nothing to probe either

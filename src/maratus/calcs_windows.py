@@ -29,7 +29,7 @@ from .errors import Conflict
 from .notes import Note
 from .resolve import Inst
 from .stocks import stock_added
-from .survival import Chains, chain_axes, refused_inside
+from .survival import Chains, chain_axes, refused_inside, steps_cut
 from .survival_axis import refused_along
 
 
@@ -39,7 +39,7 @@ def _windows(e: exp.Expr, b: _Builder, keys: list[str], merge: bool, whole: str,
              backs: Held | None = None, also: tuple[str, ...] = ()) -> exp.Expr:
     """The calculations of an expression as window functions over the rows of the answer. running, first, previous, next
     and payback go along the step of life of `by` wherever it stands (a cohort's life: `by: [cohort_month, life_month]`
-    goes along the months of life of each cohort), else along the finest key of the date, else of the cohort's (calcs_along.py), separately for each
+    goes along the months of life of each cohort; the finest of several), else along the finest key of the date, else of the cohort's (calcs_along.py), separately for each
     value of the other keys but its labels (its quarter, its year), or of the keys they name (`running(revenue, category)`: restarting on each category, along the date
     and then the other keys); previous(x, n) and next(x, n) read n rows away. rank ranks the rows of each value of that
     key (of the whole answer without one, or when it says every other key, as a month its quarter: a rank within it would be 1 in every row), or within
@@ -252,7 +252,7 @@ def _windows(e: exp.Expr, b: _Builder, keys: list[str], merge: bool, whole: str,
                 key = by[date_along(by, cal)]
                 first, day = b.first_open_t(read(c.x), key.grain)
                 assert b.q.period is not None and along is not None      # a forecast is refused without them (calcs_forecast.extend)
-                bound = _start(key.grain, min(b.as_of, b.q.period[1]) + dt.timedelta(days=1), b.m.calendar)   # as_of's: a series cut earlier is empty
+                bound = _start(key.grain, b.ends_with(read(c.x)) + dt.timedelta(days=1), b.m.calendar)   # as_of's: a series cut earlier is empty
                 if c.forecast.method == "auto":      # the method chosen for each series by a backtest (calcs_auto.py)
                     sql, filled, said = auto_call_t(c.forecast, key, str(along), first, day, observed(c.x), v, others, pre, hidden, backs, b.q.period, bound,
                                                     b.m.calendar, b.d, runs, tuple(line))
@@ -276,7 +276,7 @@ def _windows(e: exp.Expr, b: _Builder, keys: list[str], merge: bool, whole: str,
                 key = by[date_along(by, cal)]
                 first, day = b.first_open_t(read(c.x), key.grain)
                 assert b.q.period is not None and along is not None      # refused without them (calcs_forecast.extend)
-                bound = _start(key.grain, min(b.as_of, b.q.period[1]) + dt.timedelta(days=1), b.m.calendar)
+                bound = _start(key.grain, b.ends_with(read(c.x)) + dt.timedelta(days=1), b.m.calendar)
                 sql, said = backtest_call_t(c.backtest, key, str(along), first, day, observed(c.x), v, others, pre, hidden, backs, runs,
                                             (*line, *also), b.q.period, bound, b.m.calendar, b.d)
                 b.notes.append(said)
@@ -360,7 +360,7 @@ def _windows(e: exp.Expr, b: _Builder, keys: list[str], merge: bool, whole: str,
 
     def chain(c: CalcCall, empty: exp.Expr) -> exp.Expr:
         """survival(x, n) or projected(x): along the step of life of `by`, over the cohorts of its cohort key."""
-        axes = chain_axes(keys, b.by, b.m.calendar)
+        axes = chain_axes(keys, b.by, b.m.calendar) if not level or b.curve_axis is not None or any(key.kind == "life" for key in b.by) else None
         if axes is None:
             if level:
                 b.notes.append(Note("CALC_NOT_IN_TOTALS", f"{c.kind}(...) goes along a step of life over the cohorts of a cohort key: empty in the "
@@ -368,6 +368,11 @@ def _windows(e: exp.Expr, b: _Builder, keys: list[str], merge: bool, whole: str,
                 return empty
             raise Conflict(f"{c.kind}(...) goes along a step of life (life_month), or a key of an axis, over the cohorts of a cohort key (cohort_month): "
                            f"`by` needs both")
+        if why := steps_cut(b.by, b.m.calendar, c.kind):
+            if not level:
+                raise Conflict(why)
+            b.notes.append(Note("CALC_NOT_IN_TOTALS", f"{why}: empty in the subtotal rows by {', '.join(key.name for key in b.by)}"))
+            return empty
         assert chains is not None
         axes = replace(axes, others=(*axes.others, *also))
         refused_inside(c)

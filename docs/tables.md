@@ -59,6 +59,9 @@ A private column is in no answer, filter, breakdown, list of values, row behind 
 key of an entity (its rows then come without it), and be asked whether it is there. What is made of it (`columns`, `groups`, `union`, `sql`) or joined to it is
 private too, without being listed. The MCP server does not even name it. A model that `extends` another adds to its list, and cannot shorten it but by leaving the table out.
 
+`engine.check()` names the columns that look private by their names (`email`, `phone`, `api_token`, `first_name`) in a table that declares no `private`, with the line to write.
+It is a warning: nothing is hidden by a guess, and a table with a list is taken as thought about.
+
 This is a guard against a leak through a request, not a replacement of the database's rights: the statement runs as the role of its connection, so what nobody may
 read is taken from that role ([the rules, and what other tools do](design/private-columns.md)).
 
@@ -351,6 +354,8 @@ measures:
 ```
 
 ## Packs: a model built on another
+
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
 
 A **pack** is a ready model of a subject, in YAML, whose tables and columns are placeholders. A model of your own
 names it in `extends`, says what your tables call its tables and columns in `map`, and has the pack's measures:

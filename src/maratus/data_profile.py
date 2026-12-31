@@ -30,7 +30,7 @@ whole runs too; each check's result is kept with the version of the tables it re
 `previous` lends its results for the tables whose version has not changed (profile_file.py writes it to a file).
 
 Its parts (`Profile`): `keys`, `facts`, `values`, `sizes`, `types`, `intervals`, `overlaps`, `repeated`, `orphans`, `server`, `weights`,
-`hierarchies`, `days`, `undated`, `early`, `version_rows`, `unchecked`; notes from them: profile_notes.py."""
+`hierarchies`, `days`, `undated`, `early`, `version_rows`, `unordered`, `unchecked`; notes from them: profile_notes.py."""
 from __future__ import annotations
 
 import datetime as dt
@@ -53,7 +53,7 @@ from .join_types import NOT_COUNTED, Compared, Converted, column_types, conversi
 from .model import Dimension, Fact, Hierarchy, Hop, Model
 from .model.own_columns import bare_name
 from .model.sources import is_table_name
-from .one_row import with_repeats
+from .one_row import one_of_each, with_repeats
 from .profile_catalog import database, planned_rows, read_catalog
 from .profile_checks import (
     date_checks,
@@ -71,9 +71,10 @@ from .profile_db import Server, read_server, table_version
 from .repeated import keyed, proven
 from .repeated_sums import RepeatedSum, columns_by, keys_of, per_key, sums_of
 from .repeated_sums import candidates as summing
-from .rows_differ import Differing, count
+from .rows_differ import Differing, Lost, count, count_rows
 from .table_stamps import stamps
 from .totals_likely import Likely, candidates, judged, likely_sql, named
+from .unordered import orders
 from .version_rows import several_sql
 
 # the tables a statement joins by their key are counted whatever the budget, up to these rows: the number of an answer must not hang on the speed of the
@@ -83,9 +84,9 @@ SURE_ROWS_ELSEWHERE = 2_000_000
 MAX_VALUES = 200            # a dimension with at most this many values has them in the profile (dbt's accepted_values)
 SECONDS = 1.0               # the budget of the exact checks, by default ("not 30 seconds")
 UNKNOWN_ROWS = 10_000_000   # the cost of reading a table whose size the catalog does not give
-Kind = Literal["keys", "joins", "rows", "entities", "values", "signs", "snapshots", "intervals", "overlaps", "orphans", "repeated", "weights", "hierarchies", "days", "versions", "dates", "totals", "sums", "early"]
+Kind = Literal["keys", "joins", "rows", "entities", "values", "signs", "snapshots", "intervals", "overlaps", "orphans", "repeated", "weights", "hierarchies", "days", "versions", "dates", "totals", "sums", "early", "order"]
 VALUE: dict[Kind, float] = {"keys": 4.0, "joins": 4.0, "rows": 3.0, "entities": 2.0, "values": 1.0, "signs": 1.0, "snapshots": 1.0,
-                           "intervals": 1.0, "overlaps": 0.5, "orphans": 1.0, "repeated": 0.5, "weights": 2.0, "hierarchies": 3.0, "days": 1.0, "versions": 3.0, "dates": 1.0, "totals": 0.5, "sums": 0.1, "early": 0.1}    # what a check is worth, against the rows it reads
+                           "intervals": 1.0, "overlaps": 0.5, "orphans": 1.0, "repeated": 0.5, "weights": 2.0, "hierarchies": 3.0, "days": 1.0, "versions": 3.0, "dates": 1.0, "totals": 0.5, "sums": 0.1, "early": 0.1, "order": 0.5}    # what a check is worth, against the rows it reads
 SNAPSHOT_DAYS = 0.9         # a fact looks like a daily snapshot when its entities have rows on at least this share of their days
 
 
@@ -125,6 +126,7 @@ class Profile:
     keys: tuple[tuple[str, int], ...] | None = None     # (model table, rows that repeat a value of its key) of every keyed table checked
     compared: tuple[Compared, ...] = ()                    # the columns whose values a join converts, the types of its sides differing, and how many become another's (join_types.py)
     differing: tuple[Differing, ...] = ()                  # of each table whose key repeats, the keys whose rows differ in a column the model reads (rows_differ.py)
+    differing_rows: tuple[Lost, ...] = ()                  # (fact, table, column, its rows joined to a key whose rows differ in the column), over all history
     facts: tuple[FactData, ...] = ()
     values: tuple[tuple[str, tuple[str, ...]], ...] = ()   # (dimension, its values in the data) of each with few, text values only
     sizes: tuple[tuple[str, int], ...] = ()                # (model table, rows by the catalog)
@@ -154,8 +156,9 @@ class Profile:
     version_rows: tuple[tuple[str, int], ...] = ()         # (fact with `versions`, records with several rows in one version) (version_rows.py)
     totals: tuple[Likely, ...] = ()                        # values named as totals of the others that the model does not declare (totals_likely.py)
     repeated_sums: tuple[RepeatedSum, ...] = ()             # sums over a value that is one per key of several rows (repeated_sums.py)
+    unordered: tuple[tuple[str, int], ...] = ()            # (an order of a fact's rows, the rows at one moment with another of its key) (unordered.py)
     server: Server = field(default_factory=Server)         # what the database says of itself
-    stamps: tuple[tuple[str, str], ...] = ()               # (model table joined by its key, what its catalog said before it was read): a load changes it (table_stamps.py)
+    stamps: tuple[tuple[str, str], ...] = ()               # (model table, what its catalog said before it was read): a load changes it (table_stamps.py)
     read_at: str = ""                                      # when it was read, UTC
     done: tuple[Done, ...] = ()                            # each check's result with the versions of its tables (profile_file.py)
 
@@ -367,7 +370,7 @@ def read_profile(model: Model, rel: Callable[[str], str], finish: Callable[[str]
     start = time.perf_counter()
     tables, names = tables_read(model, rel)
     read_at, joined = dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), joined_tables(model)
-    stamped = stamps(dialect, relations(model, joined, tables), rows)          # before the checks: a load beside them is seen
+    stamped = stamps(dialect, relations(model, {*joined, *tables}, tables), rows)          # before the checks: a load beside them is seen
     cat = read_catalog(dialect, sorted(set(names.values())), rows)
 
     def size(t: str) -> int:
@@ -411,6 +414,7 @@ def read_profile(model: Model, rel: Callable[[str], str], finish: Callable[[str]
     owners: list[tuple[str, str, int, int | None]] = []
     likely: list[Likely] = []
     per_keys: list[RepeatedSum] = []
+    unordered: list[tuple[str, int]] = []
 
     def one(sql: str) -> Any:
         return rows(finish(sql))[0][0]
@@ -548,6 +552,9 @@ def read_profile(model: Model, rel: Callable[[str], str], finish: Callable[[str]
         def add_owners(v: Any, entity: str = name_, fact: str = f.name) -> None:
             owners.append((entity, fact, v[0], v[1]))
         checks.append(_Check("entities", (f"{name_}:{f.name}",), sum(map(size, read)), read, sql, count_owners, add_owners))
+    for o in orders(model, rel):
+        log = model.log_of(model.facts[o.fact]).table           # what the catalog counts, of a fact whose rows the engine makes
+        checks.append(_Check("order", (o.subject,), size(log), (log,), o.sql, partial(number, o.sql), counted(unordered, o.subject)))
     for table, names_, log, sql in date_checks(model, rel):
 
         def count_undated(sql: str = sql) -> list[int]:
@@ -671,13 +678,37 @@ def read_profile(model: Model, rel: Callable[[str], str], finish: Callable[[str]
     facts = [replace(f, unknown=unknown.get(f.fact)) for f in facts]
     repeating = with_repeats(model, keys, types, dialect, compared)        # nothing to count where no key repeats
     differ_in = count(repeating, rel, lambda sql: rows(finish(sql)), lambda t: size(t) <= most)
-    return Profile(keys=tuple(sorted(keys.items())), compared=tuple(sorted(compared)), differing=tuple(differ_in), facts=tuple(sorted(facts, key=lambda f: f.fact)), values=tuple(sorted(values.items())),
+
+    def in_time(t: str) -> bool:          # by how long the checks of orphans took a row, which are such joins
+        read, took = rate.get("orphans", rate.get("rows", (0.0, 0.0)))
+        return time.perf_counter() - start + (size(t) * took / read if read else 0.0) <= seconds
+    lost = count_rows(repeating, differ_in, rel, lambda sql: rows(finish(sql)), in_time)
+    if repeating.repeats:
+        orphans = _once_each(repeating, orphans, rel, number, in_time)
+    return Profile(keys=tuple(sorted(keys.items())), compared=tuple(sorted(compared)), differing=tuple(differ_in), differing_rows=tuple(sorted(lost)), facts=tuple(sorted(facts, key=lambda f: f.fact)), values=tuple(sorted(values.items())),
                    sizes=tuple(sorted((t, size_) for t in tables if t in names and (size_ := cat.size(names[t])) is not None)), types=types,
                    enforced=tuple(sorted(enforced)), unchecked=tuple(unchecked), catalog=cat.unread,
                    seconds=time.perf_counter() - start, budget=None if math.isinf(seconds) else seconds, relations=tuple(sorted(tables.items())), dialect=dialect,
                    stamps=tuple(sorted(stamped.items())), read_at=read_at, database=name, never_negative=tuple(sorted(signs)), snapshots=tuple(sorted(snaps)),
                    intervals=tuple(sorted(ended)), overlaps=tuple(sorted(overlapped)), repeated=tuple(sorted(repeated)), orphans=tuple(sorted(orphans)), hierarchies=tuple(sorted(faults)),
-                   days=tuple(sorted(dated, key=lambda d: (d.fact, d.part))), server=read_server(dialect, sorted(set(names.values())), rows), done=tuple(done_), version_rows=tuple(sorted(several)), undated=tuple(sorted(undated.items())), early=tuple(sorted(early)), totals=tuple(sorted(likely, key=lambda x: (x.fact, x.column))), repeated_sums=tuple(sorted(per_keys, key=lambda x: (x.fact, x.measures))), weights=tuple(sorted(weights.items())), owners=tuple(sorted(owners, key=lambda x: x[:2])))
+                   days=tuple(sorted(dated, key=lambda d: (d.fact, d.part))), server=read_server(dialect, sorted(set(names.values())), rows), done=tuple(done_), version_rows=tuple(sorted(several)), undated=tuple(sorted(undated.items())), unordered=tuple(sorted(unordered)), early=tuple(sorted(early)), totals=tuple(sorted(likely, key=lambda x: (x.fact, x.column))), repeated_sums=tuple(sorted(per_keys, key=lambda x: (x.fact, x.measures))), weights=tuple(sorted(weights.items())), owners=tuple(sorted(owners, key=lambda x: x[:2])))
+
+
+def _once_each(model: Model, orphans: Sequence[tuple[str, str, str, int]], rel: Callable[[str], str], number: Callable[[str], int],
+               in_time: Callable[[str], bool]) -> list[tuple[str, str, str, int]]:
+    """The orphans of each join, counted before a table on the way to it was found to repeat its key, and so once per copy: counted again as an answer reads that table, one
+    row per key; left out where there is no time to."""
+    hops = {(f.name, h.to, h.column): (f, h) for f, h in fact_hops(model)}
+    out = []
+    for name, table, column, n in orphans:
+        f, h = hops[name, table, column]
+        way = model.route(f, table) or ()
+        if n and any(x.to in model.repeats for x in way[:way.index(h)]):
+            if not in_time(f.table):
+                continue
+            n = number(orphans_sql(model, f, h, rel, lambda x: one_of_each(model, x, rel)))
+        out.append((name, table, column, n))
+    return out
 
 
 def fitted(p: Profile, model: Model, rel: Callable[[str], str], dialect: str, database: str | None, sizes: dict[str, int] | None = None,
@@ -687,7 +718,8 @@ def fitted(p: Profile, model: Model, rel: Callable[[str], str], dialect: str, da
     answer reading that table says so (KEYS_NOT_CHECKED, PROFILE_NOT_CHECKED) instead of trusting a check of other data.
     A table whose size by the catalog (`sizes`, read when the engine is made) is not the size the profile read is
     dropped too: data loaded since, or another database of the same names. A profile that does not say what it read
-    (made by hand) is taken as it is. `loaded`: the tables written to since, each with why (table_stamps.changed)."""
+    (made by hand) is taken as it is. `loaded`: the tables written to since, each with why (table_stamps.changed): a key the database enforces is still
+    unique there, one no statement joins by is as it was, and so is what the shape of a fact's rows says of a sum of them (a daily snapshot, a value per key, a total)."""
     if not p.relations:
         return p
     were = dict(p.relations)
@@ -698,36 +730,43 @@ def fitted(p: Profile, model: Model, rel: Callable[[str], str], dialect: str, da
                f"the data profile counted {then[t]:,} rows in {t} and the catalog counts {now[t]:,} now: data loaded since, or other data")
            for t, r in were.items() if elsewhere or rel(t) != r or (t in then and t in now and then[t] != now[t])}
     same = {t for t in were if t not in off} | {t for t, r in were.items() if not elsewhere and rel(t) == r}       # the types of its columns still are
-    off |= {t: why for t, why in (loaded or {}).items() if t not in off}
+    since = {t: why for t, why in (loaded or {}).items() if t not in off}
+    off |= since
     if not off:
         return p
+    joined, repeating = joined_tables(model), {t for t, n in p.keys or () if n}
+    sure = {t for t in since if t in p.enforced or (t not in joined and t not in repeating)}
     off |= {t: off[x] for t in were if t not in off and model.inputs(t) is not None for x in model.behind(t) if x in off}
     off |= {t: off[x] for t in model.joined if t not in off for x in model.joined_to(t) if x in off}
     off |= {role: off[t] for role, h in model.hierarchies.items() for t in h.reads if t in off}
     facts = {f.name: off[f.table] for f in model.facts.values() if f.table in off}
+    other = {f for f in facts if model.facts[f].table not in since}          # of other data, or other rows: nothing of them holds
     made = {f.name: off[t] for f in model.facts.values() if (t := model.log_of(f).table) in off}       # facts on tables the engine makes too
+    added = {f for f in made if model.log_of(model.facts[f]).table in since}         # rows written to them undo no order that two rows lacked
     gone = {x.name for x in model.measures.values() if x.fact in facts}
     dims = {d.name for d in model.dimensions.values() if d.table in off}
     apart = {x[0]: off[t] for x in p.compared for t in (x[0], x[4]) if t in off}          # a join of two types, one side of it another table now
-    return replace(p, keys=None if p.keys is None else tuple((t, n) for t, n in p.keys if t not in off),
+    return replace(p, keys=None if p.keys is None else tuple((t, n) for t, n in p.keys if t not in off or t in sure),
                    compared=tuple((*x[:-1], NOT_COUNTED) if x[0] in apart else x for x in p.compared),
                    differing=tuple(x for x in p.differing if x[0] not in off and x[0] not in apart),
+                   differing_rows=tuple(x for x in p.differing_rows if x[0] not in facts and x[1] not in off and x[1] not in apart),
                    facts=tuple(f for f in p.facts if f.fact not in facts), days=tuple(d for d in p.days if d.fact not in facts), values=tuple(v for v in p.values if v[0] not in dims),
                    sizes=tuple(x for x in p.sizes if x[0] not in off), types=tuple(x for x in p.types if x[0] in same),
-                   enforced=tuple(t for t in p.enforced if t not in off), never_negative=tuple(x for x in p.never_negative if x not in gone),
-                   snapshots=tuple(x for x in p.snapshots if x[0] not in facts), owners=tuple(x for x in p.owners if x[1] not in facts),
+                   enforced=tuple(t for t in p.enforced if t not in off or t in sure), never_negative=tuple(x for x in p.never_negative if x not in gone),
+                   snapshots=tuple(x for x in p.snapshots if x[0] not in other), owners=tuple(x for x in p.owners if x[1] not in facts),
                    intervals=tuple(x for x in p.intervals if x[0] not in facts), overlaps=tuple(x for x in p.overlaps if x[0] not in facts),
                    repeated=tuple(x for x in p.repeated if x[0] not in facts), version_rows=tuple(x for x in p.version_rows if x[0] not in facts),
-                   undated=tuple(x for x in p.undated if x[0] not in made), early=() if model.entity is None or model.entity.table in off else tuple(x for x in p.early if x[0] not in made), totals=tuple(x for x in p.totals if x.fact not in facts), repeated_sums=tuple(x for x in p.repeated_sums if x.fact not in facts),
+                   undated=tuple(x for x in p.undated if x[0] not in made), unordered=tuple(x for x in p.unordered if x[0].split(":")[0] not in made or x[0].split(":")[0] in added), early=() if model.entity is None or model.entity.table in off else tuple(x for x in p.early if x[0] not in made), totals=tuple(x for x in p.totals if x.fact not in other), repeated_sums=tuple(x for x in p.repeated_sums if x.fact not in other),
                    orphans=tuple(x for x in p.orphans if x[0] not in facts and x[1] not in off), server=Server() if elsewhere else p.server, done=(),
                    weights=tuple(x for x in p.weights if x[0] not in off), hierarchies=tuple(x for x in p.hierarchies if x[0] not in off),
-                   unchecked=(*(u for u in p.unchecked if not (u.subject in off if u.kind in ("keys", "joins", "weights", "hierarchies") else u.subject in made if u.kind == "dates" else u.subject in facts)),
-                              *(Unchecked("keys", t, off[t]) for t, _ in keyed(model) if t in off),
+                   unchecked=(*(u for u in p.unchecked if not (u.subject in off if u.kind in ("keys", "joins", "weights", "hierarchies") else u.subject.split(":")[0] in made if u.kind in ("dates", "order") else u.subject in facts)),
+                              *(Unchecked("keys", t, off[t]) for t, _ in keyed(model) if t in off and t not in sure),
                               *(Unchecked("joins", t, why) for t, why in apart.items()),
                               *(Unchecked("weights", t, off[t]) for t in model.bridge_weights if t in off),
                               *(Unchecked("hierarchies", t, off[t]) for t in model.hierarchies if t in off),
                               *(Unchecked("rows", f, why) for f, why in facts.items()),
                               *(Unchecked("dates", f, made[f]) for f, _ in p.undated if f in made),
+                              *(Unchecked("order", x, made[x.split(":")[0]]) for x, _ in p.unordered if x.split(":")[0] in made),
                               *(Unchecked("versions", f, why) for f, why in facts.items() if model.facts[f].versions is not None)))
 
 
@@ -753,6 +792,7 @@ def describe(p: Profile) -> str:
     out += [f"{f}: {n:,} before the {a} of their entity" for f, a, n in p.early if n]
     out += [f"{f}: {n:,} records have several rows in one version" for f, n in p.version_rows if n]
     out += [f"{f}: {n:,} rows repeat another row whole" for f, n in p.repeated if n]
+    out += [f"{x.split(':')[0]}: {n:,} rows at one moment that nothing orders (read by {x.split(':')[1]})" for x, n in p.unordered if n]
     out += [f"{f}: {n:,} rows have a {c} with no row of {t}" for f, t, c, n in p.orphans if n]
     out += [f"{x.fact}: {x.said}, and the model does not declare it (stored_totals)" for x in p.totals]
     out += [f"{x.fact}: {x.said}" for x in p.repeated_sums]

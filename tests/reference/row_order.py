@@ -11,7 +11,7 @@ from maratus.model.facts import Counter
 
 from .calculator import calc, lit
 from .calendars import as_date, stands
-from .instants import Clock, apart, moment, session
+from .instants import Clock, apart, moment, ordering, session
 from .moments import own_columns
 from .nodes import binned
 from .vocabulary import PLACEHOLDER
@@ -22,10 +22,10 @@ if TYPE_CHECKING:
 
 def tied(data: Data, f: Fact) -> dict[int, tuple[int, ...]]:
     """rowid -> its place among the rows of one moment, by the fact's `ties`: per tie the rank of the row's value (from the
-    greatest down with `desc`), the empty ones after all the others whatever the direction."""
+    greatest down with `desc`), the empty ones after all the others whatever the direction; moments by their instants."""
     ranks = []
     for text, desc in f.ties:
-        values = data.plain_column(data.m.source(f.table), f.table, qualify(text, f.table))
+        values = {rid: ordering(v) for rid, v in data.plain_column(data.m.source(f.table), f.table, qualify(text, f.table)).items()}
         distinct = sorted({v for v in values.values() if v is not None}, reverse=desc)
         place = {v: n for n, v in enumerate(distinct)}
         ranks.append({rid: len(distinct) if v is None else place[v] for rid, v in values.items()})

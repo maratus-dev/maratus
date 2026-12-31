@@ -280,7 +280,7 @@ def _filter(ask: _Ask, model: Model, request: Request, kinds: dict[str, Kind], d
     bridged = dim is not None and any(model.many(f, dim) for f in model.facts.values())     # a key of an axis: one value per row
     parts = _parts(_allowed(d, request["filters"][d]), bridged)
     measures = [r for r, k in kinds.items() if k == "additive" and (bridged or _splits(model, d, _measure(model, r)))]
-    if parts is None or not measures:      # starts_with, or several parts at once: no filter of the request is its negation
+    if parts is None or not measures:      # a part of a text, or several parts at once: no filter of the request is its negation
         return None
     body = {k: v for k, v in request.items() if k not in ("having", "formulas")} | {"measures": measures, "min_group": False}
     rest = {k: v for k, v in request["filters"].items() if k != d}
@@ -336,7 +336,7 @@ NO_DAY = "1901-02-03"
 
 def _absent(dated: bool, a: Allowed) -> Any:
     """A value of the type the filter's values are that no row has; None when the filter names no value (`empty`)."""
-    given = [v for v in (*(a.one_of or ()), *(a.none_of or ()), *(a.between or ()), a.above, a.below, *(a.prefix or ())) if v is not None]
+    given = [v for v in (*(a.one_of or ()), *(a.none_of or ()), *(a.between or ()), a.above, a.below, *(w for m in a.texts for w in m.texts)) if v is not None]
     if not given or isinstance(given[0], bool):
         return None
     if dated or isinstance(given[0], (dt.date, dt.datetime)) or (isinstance(given[0], str) and _iso_day(given[0])):
@@ -354,9 +354,9 @@ def _iso_day(v: str) -> bool:
 
 def _parts(a: Allowed, bridged: bool) -> list[Any] | None:
     """Filters that keep every row once together, the first of them the filter itself; None when the filter's negation
-    cannot be written as a filter (starts_with, or several parts at once)."""
+    cannot be written as a filter (a part of a text, or several parts at once)."""
     given = {k for k, v in (("in", a.one_of), ("not", a.none_of), ("between", a.between), ("gt", a.above), ("lt", a.below),
-                            ("starts_with", a.prefix), ("empty", a.empty)) if v is not None}
+                            ("a text", a.texts or None), ("empty", a.empty)) if v is not None}
     if bridged:                 # one value of a row in the list, or none of them: each with `every`, the other without
         if given == {"in"}:
             return [a.spec(), {"not": list(a.one_of or ()), "every": not a.every}]

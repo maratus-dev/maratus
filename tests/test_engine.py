@@ -1301,7 +1301,7 @@ def test_nested_measures_take_the_context_and_skip_rows_without_a_group(check):
     ({"agg": "avg", "of": "roas", "per": "entity"}, "spend has no entity"),                       # a formula over a fact without one
     ({"agg": "avg", "of": "x", "per": "entity"}, "refers to itself"),
     ({"agg": "avg", "of": "revenue@share(paid)", "per": "entity"}, "makes a ratio"),
-    ({"agg": "avg", "of": "revenue", "per": "nope"}, "not entity, a dimension, a calendar grain"),
+    ({"agg": "avg", "of": "revenue", "per": "nope"}, "not entity, a dimension, a calendar period"),
     ({"agg": "avg", "of": "spend", "per": "country"}, "spend has no link to it"),
     ({"agg": "count_distinct", "of": "revenue", "per": "entity"}, "agg must be one of"),
     ({"agg": "avg", "of": "revenue", "per": "entity", "fact": "orders"}, r"has both fact .* and of .*one of them"),

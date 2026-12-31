@@ -43,3 +43,18 @@ def test_the_reference_has_every_code_of_a_note():
 def test_the_reference_has_every_code_of_an_error():
     text = _section("errors")
     assert re.findall(r"^\| `([A-Z_]+)` \|", text, re.MULTILINE) == list(QUERY_ERRORS)
+
+
+def test_what_is_experimental_is_labelled_on_its_own_page():
+    """Every part the reference lists as experimental says so where it is described, and no page says it of a part the list has not."""
+    text = REFERENCE.read_text(encoding="utf-8").split("## The core, and what is experimental\n", 1)[1].split("\n## ", 1)[0]
+    listed = [(m[1], m[2]) for m in re.finditer(r"^\| [^|]+ \| [^|]+ \| \[\w+\]\((\w+\.md)(?:#([\w-]+))?\) \|$", text, re.MULTILINE)]
+    assert len(listed) == 7
+    label = "*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*"
+    found = {p.name: p.read_text(encoding="utf-8") for p in REFERENCE.parent.glob("*.md")}
+    for page, heading in listed:
+        part = found[page]
+        if heading:
+            part = next(s for s in re.split(r"(?m)^(?=## )", part) if re.sub(r"[^\w\- ]", "", s.splitlines()[0][3:].lower()).replace(" ", "-") == heading)
+        assert label in part, f"docs/{page}#{heading or ''} does not say that it is experimental"
+    assert sum(t.count(label) for t in found.values()) == len(listed)

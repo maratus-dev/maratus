@@ -230,21 +230,29 @@ def _both(a: Any, b: Any, c: exp.Expr) -> Any:
     raise Unread(f"HAVING {c.sql('duckdb')[:60]}: a second condition on one measure (the request's having holds one per measure)")
 
 
-def order(items: list[exp.Ordered], limit: exp.Expr | None, position: Callable[[exp.Expr], int | None]) -> tuple[tuple[int, str] | None, int | None, str | None]:
-    """(sort, limit, a note): the first ORDER BY item as the request's sort (a select position and asc or desc), LIMIT
-    as its limit. LIMIT needs ORDER BY on a selected column (else the rows kept are the database's choice)."""
+Sort = tuple[int, str]                   # a select position, asc or desc
+
+
+def order(items: list[exp.Ordered], limit: exp.Expr | None, position: Callable[[exp.Expr], int | None]) -> tuple[tuple[Sort, ...], int | None, str | None]:
+    """(sort, limit, a note): the ORDER BY items as the request's sort (a select position and asc or desc each, the first
+    deciding first) up to one that the query does not select, LIMIT as its limit. LIMIT needs ORDER BY on a selected
+    column (else the rows kept are the database's choice)."""
     count = _limit(limit) if limit is not None else None
-    found = position(items[0].this) if items else None
-    if count is not None and found is None:
+    found: dict[int, str] = {}
+    unread: exp.Expr | None = None
+    for x in items:
+        if (at := position(x.this)) is None:
+            unread = x.this
+            break
+        found.setdefault(at, "desc" if x.args.get("desc") else "asc")          # named twice: the second decides nothing
+    if count is not None and not found:
         raise Unread("LIMIT without ORDER BY on a column of the query: which rows are kept is the database's choice" if not items else
                      f"LIMIT after ORDER BY {items[0].this.sql('duckdb')[:40]}, which the query does not select")
-    if found is None:
-        return None, None, None
     note = None
-    if count is not None and len(items) > 1:
-        note = (f"its ORDER BY has {len(items)} columns; the request sorts by the first, so rows tied on it at the limit may be cut "
-                f"otherwise")
-    return (found, "desc" if items[0].args.get("desc") else "asc"), count, note
+    if count is not None and unread is not None:
+        note = (f"its ORDER BY goes on with {unread.sql('duckdb')[:40]}, which the query does not select; the request sorts by the columns before it, "
+                f"so rows tied on them at the limit may be cut otherwise")
+    return tuple(found.items()), count, note
 
 
 def _limit(node: exp.Expr) -> int:

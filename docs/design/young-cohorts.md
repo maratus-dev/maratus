@@ -41,7 +41,9 @@ window did not.
    the window are left out) covers it, not `AFTER_AS_OF`: that one says a measure is empty in rows of the answer, and the MCP
    server and the worked examples act on it as on an answer without a value. One note per last day old enough; an instance that `AFTER_AS_OF`
    or `PARTLY_LIVED` speaks of is not named again (when `run` drops a `PARTLY_LIVED` because the answer has no row it names,
-   this note takes its place).
+   this note takes its place). But for the cohorts after the row `PARTLY_LIVED` names: `retention@life(1, 30)` alone by
+   `cohort_month` as of 20 April ends with March, named as a part, and April had neither a row nor a word. Where the answer has no row
+   after the one named, this note says who came after that month.
    A note on every `@D30` would say nothing, so `run` keeps it only when a life starts after that day by the data profile
    (the last day of a fact on the entity's table dated by the anchor). Filters are not looked at. Without such a fact, without a
    connection or in `compile` the note is the rule. A feature table has none: it would be a note for each of its dates.

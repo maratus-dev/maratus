@@ -2,6 +2,8 @@
 
 Point-in-time features and series. [Back to the README](../README.md).
 
+*Experimental ([what that means](reference.md#the-core-and-what-is-experimental)).*
+
 A model trained on what was known on a day must not see what came after it. A request as of a day reads no row dated
 after it (`as_of`, [requests](requests.md)), and a feature table is that request answered as of each date of a list, in one statement:
 every fact read up to that date, by the date each measure follows (a refund on the day of the refund):

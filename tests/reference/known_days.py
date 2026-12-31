@@ -145,10 +145,20 @@ class KnownDays:
         ctx = x[2]
         return ctx.life, None if "period" in ctx.ignore else self.period, self.nest_kept(ctx), ctx.window or windowed_nest(x) or None, False, ctx.shift, True
 
+    def planned(self, x) -> bool:
+        """Whether all x is counted on is dated ahead: as_of does not end what is known of it."""
+        return all(self.m.facts[self.m.measures[i.measure].fact].ahead for i in deep(x))
+
+    def last_counted(self, reads: list) -> dt.date:
+        """The end of `period`, not after as_of but for a plan's."""
+        return self.period[1] if reads and all(self.planned(r) for r in reads) else min(self.as_of, self.period[1])
+
     def whole_until(self, x) -> dt.date:
         """The last day x's rows are all counted up to: the end of `period`, not after as_of or its facts' last day of
         data; over a life window the last cohort day old enough for it by then (not after the end of `period`, `cohort`)."""
         life, span = self.traits(x)[:2]
+        if self.planned(x):                  # no as_of for it: none (the last date there is) without `period`
+            return span[1] if span else dt.date.max
         if not life:
             return self.known_under(x, min(span[1], self.as_of) if span else self.as_of)
         if shift := self.later(x):
@@ -164,7 +174,7 @@ class KnownDays:
         life, span, kept, window, state, shift, _ = self.traits(x)
         if life:
             return self.complete_row(x, key) is True
-        last = self.whole_until(x)
+        last, planned = self.whole_until(x), self.planned(x)
         if only is not None and only >= len(self.by):        # a period two keys tell together: by both, else by the longer one kept alone
             only = only if self.made_of(only) <= set(kept) and self.names()[only] in GRAINS else next((j for j in sorted(self.made_of(only)) if self.by[j] in GRAINS), None)
         for j in kept if only is None else [only] if only >= len(self.by) else [j for j in kept if j == only]:
@@ -175,10 +185,10 @@ class KnownDays:
                 return False
             if span and not window and not state and trunc(grain, span[0]) != span[0] and key[j] <= span[0]:
                 return False
-            if shift and shift[0] > 0 and moved_end(end, *shift) > self.known_under(x):
+            if shift and shift[0] > 0 and not planned and moved_end(end, *shift) > self.known_under(x):
                 return False
         for j in self.clocks(kept):          # an hour is known once its day is; `period` starts on a day
-            if key[j] is None or key[j].date() > last or (shift and shift[0] > 0 and moved_end(key[j].date(), *shift) > self.known_under(x)):
+            if key[j] is None or key[j].date() > last or (shift and shift[0] > 0 and not planned and moved_end(key[j].date(), *shift) > self.known_under(x)):
                 return False
         return True
 
@@ -264,5 +274,13 @@ class KnownDays:
         n, unit = i.shift
         days = [j for j in self.kept(i) if self.by[j] == "day"]
         days += self.clocks(self.kept(i))
-        gone = lambda k: any(k[j] is not None and moved(moved(as_date(k[j]), n, unit), -n, unit) != as_date(k[j]) for j in days)
-        return [None if gone(k) else v for k, v in zip(keys, values)]
+        return [None if self.no_day(k, days, (n, unit)) or self.no_day(told, self.told_days(self.kept(i)), (n, unit)) else v for k, told, v in zip(keys, self.with_told(keys), values)]
+
+    def told_days(self, kept: list[int]) -> list[int]:
+        """The places (of with_told) of the days two of the keys `kept` tell together: the month and the day in it."""
+        return [j for j in range(len(self.by), len(self.names())) if self.names()[j] == "day" and self.made_of(j) <= set(kept)]
+
+    def no_day(self, key: tuple, days: list[int], shift: tuple) -> bool:
+        """Whether the shift finds no day for one of the key's `days`."""
+        n, unit = shift
+        return any(key[j] is not None and moved(moved(as_date(key[j]), n, unit), -n, unit) != as_date(key[j]) for j in days)

@@ -102,10 +102,15 @@ def _day_of(v):
 
 def passes(spec: dict, v) -> bool:
     """A request filter on one value: `in` needs the value among them, `not` lets a missing value through,
-    `between` is closed and may be open on a side, `gt` and `lt` are strict, `starts_with` needs a text starting with
-    one of them, `empty` asks for a missing value or for any value. Against a date, a text YYYY-MM-DD is that date (section 2)."""
+    `between` is closed and may be open on a side, `gt` and `lt` are strict, `gte` and `lte` not, `starts_with`, `ends_with` and
+    `contains` need a text with one of them at its start, its end, anywhere, `case_sensitive: false` reads every text in small letters, `empty` asks for a missing value or for any value. Against a date, a text YYYY-MM-DD is that date (section 2)."""
     if isinstance(v, dt.date):
         spec = {k: [_day_of(x) for x in s] if isinstance(s, (list, tuple)) else _day_of(s) for k, s in spec.items()}
+    if spec.get("case_sensitive") is False:
+        lowered = lambda x: x.lower() if isinstance(x, str) else x
+        v = lowered(v)
+        spec = {k: ([lowered(x) for x in s] if isinstance(s, (list, tuple)) else lowered(s)) if k in ("in", "not", "starts_with", "ends_with", "contains") else s
+                for k, s in spec.items()}
     listed = lambda key: spec[key] if isinstance(spec[key], list) else [spec[key]]
     if "in" in spec and (v is None or v not in listed("in")):
         return False
@@ -117,7 +122,13 @@ def passes(spec: dict, v) -> bool:
             return False
     if ("gt" in spec and (v is None or not v > spec["gt"])) or ("lt" in spec and (v is None or not v < spec["lt"])):
         return False
+    if ("gte" in spec and (v is None or v < spec["gte"])) or ("lte" in spec and (v is None or v > spec["lte"])):
+        return False
     if "starts_with" in spec and (v is None or not any(str(v).startswith(t) for t in listed("starts_with"))):
+        return False
+    if "ends_with" in spec and (v is None or not any(str(v).endswith(t) for t in listed("ends_with"))):
+        return False
+    if "contains" in spec and (v is None or not any(t in str(v) for t in listed("contains"))):
         return False
     return "empty" not in spec or (v is None) == spec["empty"]
 

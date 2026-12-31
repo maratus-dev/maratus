@@ -141,13 +141,15 @@ def test_a_key_not_checked_as_unique_is_not_used_and_the_reason_is_named(db):
     assert any(u.verdict == "not_fit" and "key of customers" in u.why and "not checked as unique" in u.why for u in c.rollups), c.rollups
     a, b = engine.run(q), Engine(MODEL_, con=db, rollups={}, check_keys=False).run(q)
     _same(a, b)
-    # a key known to repeat: its table is joined one row per key, so the rollup is read, and nothing is counted twice
+    # a key known to repeat: its table is joined one row per key, so the rollup that says it was built so is read, and nothing is counted twice
     c2 = duckdb.connect()
     try:
         c2.execute(DATA)
         c2.execute(f"CREATE TABLE by_customer AS {rollup_sql(MODEL_, 'by_customer', BUILT)}")
         c2.execute("INSERT INTO customers SELECT * FROM customers WHERE customer_id = (SELECT min(customer_id) FROM customers)")
         e = Engine(MODEL_, con=c2, rollups=BUILT_ALL)
+        assert "by_customer AS r" not in e.compile(q).sql and any("customers.customer_id (1 repeated)" in u.why for u in e.compile(q).rollups)
+        c2.execute(e.rollup_comment_sql("by_customer", BUILT))
         assert e.profile is not None and e.profile.repeats()["customers"] > 0
         comp = e.compile(q)
         assert "by_customer AS r" in comp.sql

@@ -317,8 +317,8 @@ def period_spec(unit: str, spec: dict, as_of: dt.date) -> dict:
             raise Refused("a relative period as a bound")
         return found[0]
     out = dict(spec)
-    if "starts_with" in out or out.get("every"):
-        raise Refused("a period has no starts_with and no every")
+    if out.get("every") or any(k in out for k in ("starts_with", "ends_with", "contains", "case_sensitive")):
+        raise Refused("a period has no letters and no every")
     for key in ("in", "not"):
         if key in out:
             out[key] = [d for v in (out[key] if isinstance(out[key], list) else [out[key]]) for d in one(v)]
@@ -326,7 +326,7 @@ def period_spec(unit: str, spec: dict, as_of: dt.date) -> dict:
         out["between"] = [single(v) for v in out["between"]]
         if None not in out["between"] and out["between"][0] > out["between"][1]:
             raise Refused("between upside down")
-    for key in ("gt", "lt"):
+    for key in ("gt", "gte", "lt", "lte"):
         if key in out:
             out[key] = single(out[key])
     return out

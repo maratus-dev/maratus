@@ -162,7 +162,7 @@ def again(model: Model, at: Placed, chosen: dict[str, Scalar]) -> Model:
     if found.unbound is not None:
         found = bind(found.unbound, chosen)
     return replace(found, entities=model.entities, saved=model.saved, controls=model.controls, experiments=model.experiments, trials=model.trials, trial=model.trial,
-                   repeats=model.repeats, rewritten=model.rewritten)
+                   repeats=model.repeats, rewritten=model.rewritten, numbers=model.numbers)
 
 
 def check_placed(model: Model, at: Placed) -> Model:

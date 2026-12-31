@@ -29,7 +29,7 @@ from sqlglot import exp
 from . import sqltree as t
 from .builder import _Builder
 from .calc_words import Band, CalcCall, _calc
-from .calcs_along import dated, series
+from .calcs_along import cut, finest, series
 from .dialect import DuckDB
 from .errors import Conflict
 from .model import Calendar
@@ -315,15 +315,20 @@ class Chains:
 
 
 def chain_axes(keys: Sequence[str], by: Sequence[Key], cal: Calendar) -> Axes | None:
-    """The axes of a chain in an answer with these key columns and kinds of keys: its first step of life, else its key of a
-    second time axis (survival_axis.py), and its finest cohort key (the first of several that cut each other), the longer periods it tells left out; None
-    without either."""
-    step = next((k for along in ("life", "axis") for k, key in zip(keys, by) if key.kind == along), None)
-    cohorts = [j for j, key in enumerate(by) if key.kind == "cohort"]
-    at = next((cohorts[j] for j in dated([by[j] for j in cohorts], cal)), None)
+    """The axes of a chain in an answer with these key columns and kinds of keys: its finest step of life (`steps_cut` refuses two that cut each
+    other), else its key of a second time axis (survival_axis.py), and its finest cohort key (the first of several that cut each other), the longer
+    periods the two tell left out; None without either."""
+    step = next((at for kind in ("life", "axis") for at in finest(by, [j for j, key in enumerate(by) if key.kind == kind], cal)), None)
+    at = next(iter(finest(by, [j for j, key in enumerate(by) if key.kind == "cohort"], cal)), None)
     if step is None or at is None:
         return None
-    return Axes(step, keys[at], tuple(keys[j] for j in series(by, at, cal) if keys[j] != step))
+    return Axes(keys[step], keys[at], tuple(keys[j] for j in series(by, at, cal) if j in series(by, step, cal)))
+
+
+def steps_cut(by: Sequence[Key], cal: Calendar, word: str) -> str | None:
+    """Why a chain has no one step of life to go along: two that cut each other (weeks and months)."""
+    steps = [j for j, key in enumerate(by) if key.kind == "life"]
+    return cut([by[j] for j in steps] + [key for key in by if key.kind == "cohort"], cal, word) if steps else None
 
 
 def refused_inside(c: CalcCall) -> None:
@@ -353,6 +358,8 @@ def projection(b: _Builder, q: Query, exprs: list[exp.Expr], merge: bool, whole:
     axes = chain_axes([f"k{j}" for j in range(len(b.by))], b.by, b.m.calendar)
     if axes is None:
         raise Conflict(f"{words}: `by` needs a step of life (life_month) or a key of an axis, and a cohort key (cohort_month)")
+    if why := steps_cut(b.by, b.m.calendar, "projected"):
+        raise Conflict(why)
     if merge:
         raise Conflict(f"{words}; merging groups into one row is not built with them: ask without {b.merger}")
     if not q.fill:

@@ -12,7 +12,7 @@ This module computes the statement and reads its rows back; the two requests are
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any
 
@@ -30,6 +30,7 @@ from .difference_split import THROUGH, Terms, Value, exact, split_note, split_pa
 from .difference_spread import Spreads
 from .drill import ADDITIVE_NODES
 from .errors import Conflict, dated
+from .key_labels import LabelRule
 from .model import Model
 from .notes import Note
 from .request import Query, request_paths, with_anchor, with_formulas
@@ -73,6 +74,7 @@ class Decomposition:
     labels: dict[str, tuple[tuple[float, str], ...]]
     terms: Terms | None = None                # the split of the parts asked for
     noise: DifferenceNoise | None = None          # the intervals asked for: each row of the statement has their variances after its flags
+    label_rules: dict[str, LabelRule] = field(default_factory=dict)      # what names the keys no list holds (key_labels.py)
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -130,7 +132,7 @@ def compile_difference(model: Model, start: Any, end: Any = None, tables: dict[s
         notes.append(split_note(terms, references[0], by))
     zero = tuple(tuple(_zero(model, q, j) for j in range(1 + len(plan.terms))) for q, _ in steps)
     return Decomposition(sql, by, flags, plan.differences, tuple(number[c.sql] for _, c in steps),
-                  zero, references, (*seen, *notes), dict(first.labels), terms, noise)
+                  zero, references, (*seen, *notes), dict(first.labels), terms, noise, first.label_rules)
 
 
 def difference_rows(b: Decomposition, rows: Sequence[Sequence[Any]]) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], tuple[Note, ...]]:

@@ -61,8 +61,8 @@ def read_query(entry: Entry, tables: Tables, dialect: str = "duckdb", *, extende
     if extended:
         tree, semis = take(tree)
         for s in semis:
-            _allowed(s.select)
-    _allowed(tree, extended)
+            allowed(s.select)
+    allowed(tree, extended)
     notes: list[str] = []
     if extended:
         anchor = anchor_view(tables)
@@ -76,7 +76,7 @@ def read_query(entry: Entry, tables: Tables, dialect: str = "duckdb", *, extende
     return _Reader(entry, tree, tables, extended, notes, semis).read()
 
 
-def _allowed(tree: exp.Expr, extended: bool = False) -> None:
+def allowed(tree: exp.Expr, extended: bool = False) -> None:
     views = {id(s) for s in _view_nodes(tree)} if extended else set()
     for node in tree.walk():
         kind = type(node)
@@ -116,7 +116,7 @@ def _view_nodes(tree: exp.Expr) -> list[exp.Subquery]:
     return out
 
 
-def _table_name(t: exp.Table) -> str:
+def table_name(t: exp.Table) -> str:
     return ".".join(p.name.lower() for p in t.parts)
 
 
@@ -143,7 +143,7 @@ class _Reader:
         where = self.tree.args.get("where")
         conds: list[Cond] = []
         self.life = None
-        for c in _conjuncts(self._resolved(where.this)) if where is not None else []:
+        for c in conjuncts(self._resolved(where.this)) if where is not None else []:
             life = life_of(c, fact, self._day_kind) if self.extended else None
             if life is not None:
                 self.life = life.both(self.life)
@@ -242,12 +242,12 @@ class _Reader:
         node = self.tree.args.get("having")
         if node is None:
             return ()
-        conds = _conjuncts(self._aliased(node.this))
+        conds = conjuncts(self._aliased(node.this))
         return answer.having(conds, self._measure, lambda n: None)
 
-    def _order(self) -> tuple[tuple[int, str] | None, int | None]:
+    def _order(self) -> tuple[tuple[answer.Sort, ...], int | None]:
         if not self.extended:
-            return None, None
+            return (), None
         order = self.tree.args.get("order")
         items = list(order.expressions) if order is not None else []
         found, limit, note = answer.order(items, self.tree.args.get("limit"), self._position)
@@ -272,7 +272,7 @@ class _Reader:
 
     def _semi(self, s: Semi, edges: list[Edge]) -> list[Cond]:
         """A semi-join as the join of its table (a bridge where its key repeats) and the conditions it puts on the rows."""
-        table = _table_name(source(s.select))
+        table = table_name(source(s.select))
         text = f"{'NOT ' if s.negated else ''}{'EXISTS' if s.exists else 'IN'} (SELECT ... FROM {table} ...)"
         if self.db.columns(table) is None:
             raise Unread(f"{text}: the table {table} is not in the database")
@@ -340,7 +340,7 @@ class _Reader:
         return pairs
 
     def _add(self, t: exp.Table) -> str:
-        name = _table_name(t)
+        name = table_name(t)
         if self.db.columns(name) is None:
             raise Unread(f"the table {name} is not in the database")
         alias = (t.alias or t.name).lower()
@@ -369,7 +369,7 @@ class _Reader:
         if on is None:
             return []
         out = []
-        for c in _conjuncts(self._resolved(on)):
+        for c in conjuncts(self._resolved(on)):
             if not (isinstance(c, exp.EQ) and isinstance(c.this, exp.Column) and isinstance(c.expression, exp.Column)):
                 if "~" in table:
                     raise Unread(f"the table {table.split('~')[0]} joined to itself on {c.sql('duckdb')[:60]}: each row against other rows of the "
@@ -500,7 +500,7 @@ class _Reader:
         where = node.expression.this if isinstance(node.expression, exp.Where) else node.expression
         life: Life | None = None
         rest: list[exp.Expr] = []
-        for c in _conjuncts(where):
+        for c in conjuncts(where):
             found = life_of(c, fact, self._day_kind)
             if found is not None:
                 life = found.both(life)
@@ -529,9 +529,9 @@ class _Reader:
         return Cond(tree.sql("duckdb"), tree, tuple(cols(tree)), b)
 
 
-def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:
+def conjuncts(tree: exp.Expr) -> list[exp.Expr]:
     while isinstance(tree, exp.Paren):
         tree = tree.this
     if isinstance(tree, exp.And):
-        return _conjuncts(tree.this) + _conjuncts(tree.expression)
+        return conjuncts(tree.this) + conjuncts(tree.expression)
     return [tree]

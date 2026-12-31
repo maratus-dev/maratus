@@ -157,8 +157,8 @@ def test_the_rows_without_an_answer_are_counted_once_each():
 
 def test_the_codes_are_said_where_the_rows_are_not_counted():
     for by, more in ((["vaccinated"], {}), (["vaccinated", "city"], {"subtotals": True})):
-        said = sorted(text for _, text in notes({"measures": ["weighted_spend"], "by": by, "totals": True, **more}))      # with total rows a measure's are counted (23 Dec 2026), a key's not
-        assert len(said) == 2 and said[0].startswith("money: 4 of the 7 rows of answers it reads (57 %) have no value") and said[1].startswith("vaccinated: -99 of vaccinated mean that")
+        said = sorted(text for _, text in notes({"measures": ["weighted_spend"], "by": by, "totals": True, **more}))      # the breakdown's, beside total rows too
+        assert len(said) == 2 and said[0].startswith("money: 4 of the 7 rows of answers it reads (57 %) have no value") and said[1].startswith("vaccinated: 1 of the 7 rows of answers money reads (14 %) have no value")
     nested = changed(measures={"best_city": {"agg": "max", "of": "mean_spend", "per": "city"}})
     assert rows({"measures": ["best_city"]}, nested) == ((200.0,),)
     assert [text.split(" mean that")[0] for _, text in notes({"measures": ["best_city"]}, nested)] == ["mean_spend: -88, -99 of spend"]

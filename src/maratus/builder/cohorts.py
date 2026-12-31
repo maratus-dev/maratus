@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Collection, Iterable, Sequence
-from itertools import chain
+from itertools import chain, combinations
 from typing import NamedTuple, assert_never
 
 from sqlglot import exp
 
 from .. import sqltree as t
-from ..dates import MAX_SPINE, _move, _next_start, _periods, _start
+from ..dates import MAX_SPINE, _move, _next_start, _periods, _start, _whole
+from ..life_steps import MONTHS_IN, meet_t
 from ..model import FIXED, LIFECYCLE, PART_OF, Fact, life_name, lived_day
 from ..model.entities import no_life
 from ..notes import Note, Partly
@@ -113,6 +114,11 @@ class _Cohorts(_Core):
         p, to = self.q.period, self.q.fill_to
         return p if p is None or to is None or to <= p[1] else (p[0], to)
 
+    def filled_parts(self, span: tuple[dt.date, dt.date]) -> tuple[dt.date, dt.date]:
+        """The days whose parts (month_of_year) `fill` adds rows for: those known by as_of; with a forecast every day its periods reach, as for a
+        date key, and no value but the forecast there (late_row_t)."""
+        return self.filled() or span if self.q.fill_to is not None else (span[0], min(span[1], self.as_of))
+
     def spine_t(self, g: str, beyond: bool = False, facts: Iterable[Fact | None | tuple[Fact, ...]] = ()) -> tuple[exp.Expr, bool] | None:
         """SELECT of the keys the answer adds to the rows of `g`: every period of `period` (of `cohort` for a cohort
         dimension) for a calendar dimension, every step of life found for every cohort found, where the cohort has lived
@@ -139,7 +145,7 @@ class _Cohorts(_Core):
         for j, k in enumerate(self.by):
             span = self.filled() if k.kind == "date" else (q.cohort or q.period) if k.kind == "cohort" else None
             if k.kind == "part" and q.period and q.period[0] <= self.as_of:    # the values the days of `period` known by as_of have
-                cal[j] = (q.period[0], min(q.period[1], self.as_of))
+                cal[j] = self.filled_parts(q.period)
                 continue
             if k.kind == "clock":                      # ... and the hours of those days, with the other keys of their date or none of them
                 if q.period and q.period[0] <= self.as_of:
@@ -185,7 +191,7 @@ class _Cohorts(_Core):
                                 for j in range(len(self.by))]
         where: list[exp.Expr] = []
         if steps:                                  # a cell is there once its whole cohort has lived through it
-            where = [*self.cell_lived_t(cols, beyond, facts, latest=True), *[t.not_(t.is_null(t.fresh(cols[j]))) for j in steps],
+            where = [*self.cell_lived_t(cols, beyond, facts, latest=True), *self.one_life_t(steps, cols), *[t.not_(t.is_null(t.fresh(cols[j]))) for j in steps],
                      *[a.sql_t(t.fresh(cols[j]), self.d) for name, a in q.on_axes for j in steps if name == self.by[j].name]]
         select = t.select([t.alias(c, f"k{j}", quoted=False) for j, c in enumerate(cols)], parts[0],
                           joins=[t.join(p, how="CROSS") for p in parts[1:]], where=t.and_(*where) if where else None)
@@ -270,13 +276,24 @@ class _Cohorts(_Core):
             return t.subquery(self.clock_spine_t([(j, self.by[j].grain if self.by[j].kind == "date" else self.by[j].name) for j in js],
                                                  (span[0], min(span[1], self.as_of))), as_)
         if any(self.by[j].kind == "part" for j in js):        # day_of_week, alone or with the calendar keys of the row's date: the
-            span = (span[0], min(span[1], self.as_of))          # days known by as_of (no 0 for a day of the month not yet lived)
+            span = self.filled_parts(span)          # days known by as_of (no 0 for a day of the month not yet lived)
         if any(self.by[j].kind == "part" for j in js) or self.q.on_parts and self.by[js[0]].kind == "date":     # ... or only the days kept
             return t.subquery(spine_of_date_t(self.d, [(j, PART_OF[self.by[j].name] if self.by[j].kind == "part" else self.by[j].grain) for j in js], span,
                                               self.m.calendar, self.q.on_parts), as_)
         if len(js) == 1:
             return t.subquery(spine_days_t(self.d, js[0], _periods(self.by[js[0]].grain, span, self.m.calendar)), as_)
         return t.subquery(spine_together_t(self.d, [(j, self.by[j].grain) for j in js], span, self.m.calendar), as_)
+
+    def one_life_t(self, steps: Sequence[int], cols: Sequence[Piece]) -> list[exp.Expr]:
+        """SQL over the keys the spine makes: each two of the steps of life at `steps` have a day in common (the week 5 is in no month of life but the
+        second, the month 3 in the second quarter): crossed, the others would be rows of 0 no life has."""
+        out = []
+        for i, j in combinations([j for j in steps if self.by[j].kind == "life"], 2):
+            a, b = self.m.steps[self.by[i].name], self.m.steps[self.by[j].name]
+            finer = min((s for s in (a, b) if isinstance(s, str)), key=lambda s: MONTHS_IN[s], default=None)
+            start = next((cols[n] for n, k in enumerate(self.by) if finer and k.kind == "cohort" and _whole(k.grain, finer, self.m.calendar)), None)
+            out += meet_t(a, cols[i], b, cols[j], start)
+        return out
 
     def steps_upto_t(self, j: int, g: str) -> exp.Expr:
         """SELECT of the steps of life at j the spine fills: every step from the first up to the largest found in `g`, not
@@ -401,9 +418,8 @@ class _Cohorts(_Core):
             parts = [p.removeprefix(f"{shown[0]}: ") for p in said] if len(shown) == 1 else list(said)     # one instance: named once
             entity = self.m.entity
             since = f" of the life of {entity.name}, counted from {entity.anchor}," if entity and entity.anchor and all(i.anchor is None for i in chain(*said.values())) else ""
-            out[Partly("PARTLY_LIVED", f"not finished: {'; '.join(parts)}, the part that has lived the days{since} by as_of ({self.as_of}), not the whole "
-                                   f"cohort: say so with the number or leave it out, and call no change in it a rise or a fall ({', '.join(shown)}); "
-                                   f"complete(...) in a formula marks such rows")] = [i for insts in said.values() for i in insts]
+            out[Partly("PARTLY_LIVED", f"not finished: {'; '.join(parts)}, the only ones that have lived the days{since} by as_of ({self.as_of}): do not read a "
+                                   f"change against other rows as a rise or a fall ({', '.join(shown)}); complete(...) in a formula marks such rows")] = [i for insts in said.values() for i in insts]
         for fact, insts in marked.items():
             out[Note("PARTLY_LIVED", f"{', '.join(dict.fromkeys(_show(i) for i in insts))}: a row whose cohorts have not all lived the "
                                    f"life window by as_of ({self.as_of}) or by the last day of data of {fact}, the earlier, counts only those that "
@@ -480,23 +496,35 @@ class _Cohorts(_Core):
         of a dormant entity."""
         return t.case([(t.not_(t.is_null(self.coh_t(i))), t.col(f"__lc_{name[len(LIFECYCLE):]}"))])
 
-    def late_row_t(self, row_alias: str, kept: Collection[int] | None = None) -> Late | None:
+    def late_for_t(self, i: Inst, row_alias: str, kept: Collection[int] | None = None) -> Late | None:
+        """late_row_t for one measure: of a fact dated ahead (a plan), known after as_of, the rows a forecast adds past `period` alone."""
+        if not self.ahead(i):
+            return self.late_row_t(row_alias, kept)
+        return self.late_row_t(row_alias, kept, self.q.period[1]) if self.span(i) and self.q.period and self.filled() != self.q.period else None
+
+    def late_row_t(self, row_alias: str, kept: Collection[int] | None = None, known: dt.date | None = None) -> Late | None:
         """The rows of `t` whose date or cohort key (the day of an hour) starts after as_of: nothing is known about them yet, so a sum or a
         count without rows there is empty, not 0, whether `fill` added the row or another measure's rows made it (DAX
         shows a future month blank; decided 7 Dec 2026, and 11 Dec 2026 for a request without `period`
         too: one rule). None without such keys. `kept`: the positions of the keys to judge by, those of a measure read by fewer (`@total(region)`
-        beside a plan: the month is its own still)."""
+        beside a plan: the month is its own still). `known`: the last day known, as_of when not given."""
+        known = known or self.as_of
         keys = [(j, k) for j, k in enumerate(self.by) if k.kind in ("date", "cohort", "clock") and (kept is None or j in kept)]
         if not keys:
             return None
         spans = [self.filled() if k.kind == "date" else self.q.period if k.kind == "clock" else self.q.cohort or self.q.period for _, k in keys]
         # the rows a forecast adds past `period` are no days counted: empty there too, before as_of or after
-        last = {j: min(self.as_of, self.q.period[1]) if k.kind == "date" and self.q.period and self.filled() != self.q.period else self.as_of for j, k in keys}
+        last = {j: min(known, self.q.period[1]) if k.kind == "date" and self.q.period and self.filled() != self.q.period else known for j, k in keys}
         past = [k.kind for (j, k), span in zip(keys, spans) if span and _next_start(last[j], k.grain, self.m.calendar) <= span[1]]
+        told = [(x.key, day) for x, day in self.told_together(row_alias) if x.key.kind == "date" and (kept is None or x.of <= set(kept))]       # a year and a number of a month: the month
+        ends, span = min(known, self.q.period[1]) if self.q.period and self.filled() != self.q.period else known, self.filled()
+        two = any(span and _next_start(ends, k.grain, self.m.calendar) <= span[1] for k, _ in told)
         # an hour after as_of is not added, nor the other keys of its date: a plan's row may be there
-        filled = any(kind == "cohort" or not any(k.kind == "clock" for k in self.by) for kind in past)
-        test = t.or_(*(t.compare(self.key_day_t(j, t.col(f"k{j}", row_alias, quoted=False)), ">", self.d.date_t(last[j])) for j, _ in keys))
-        return Late(test, bool(past) or not all(spans) or self.lifted, filled)     # `period` ends no rows where every measure lifts it
+        filled = any(kind == "cohort" or not any(k.kind == "clock" for k in self.by) for kind in past) or (two and self.q.fill_to is not None)      # by a part `fill` ends at as_of (filled_parts)
+        starts = [(self.key_day_t(j, t.col(f"k{j}", row_alias, quoted=False)), last[j]) for j, _ in keys]
+        starts += [(day, ends) for _, day in told]
+        test = t.or_(*(t.compare(day, ">", self.d.date_t(end)) for day, end in starts))
+        return Late(test, bool(past) or not all(spans) or self.lifted or two, filled)     # `period` ends no rows where every measure lifts it
 
     def lived_t(self, i: Inst) -> exp.Expr:
         """A row counts only in a cell its whole cohort has lived through by as_of: the last cohort day of the row's cohort

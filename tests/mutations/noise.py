@@ -5,6 +5,10 @@ from .kinds import Mutation
 
 M = Mutation
 MUTATIONS: tuple[Mutation, ...] = (
+    M("noise_guest_two_draws", "noise", "builder/noise.py",
+      'found = t.col(column, "e", quoted=False) if column == "__entity" or guests else t.lit(None)',
+      'found = t.col(column, "e", quoted=False) if column == "__entity" else t.lit(None)',
+      "a guest's row that two instances read is two draws: ads@summer / ads of guests alone has 0.72 to 1.28 for 1 to 1", ("test_noise_guests.py",)),
     M("ranks_by_the_last_bit", "noise", "builder/bootstrap.py",
       "RANK_SLACK = 1e-9 ", "RANK_SLACK = -1e-9 ",
       "the replicate next to the right one, where the rank is a whole number a float may exceed", ("test_noise.py",)),

@@ -195,12 +195,12 @@ class Rows:
         """The values of facts with `gaps: empty` in the periods they have no row in at all: empty, not 0."""
         s = self.s
         columns = {i: s.insts[i] for i in [*self.made, *self.looked]}
-        if (rows := covered_rows(s.b, self.final, [*self.keys, *self.added, *self.columns(self.off)], columns)) is None:
+        if not (rows := covered_rows(s.b, self.final, [*self.keys, *self.added, *self.columns(self.off)], columns)):
             return
         if s.one_scan:                       # the total rows of one scan cover other periods than its rows
             raise NotOneScan
-        s.ctes.append(rows)
-        self.final = rows.alias
+        s.ctes += rows
+        self.final = rows[-1].alias
 
     # ---- the entities left out
 

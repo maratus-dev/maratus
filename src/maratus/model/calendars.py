@@ -12,6 +12,7 @@ from .refs import FISCAL_GRAINS, GRAINS, RETAIL_GRAINS, UNIT_OF, Unit
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 YearEnd = Literal["last", "nearest"]        # a retail year ends on the last day of a week: the last one in its month, or the one nearest the month's end
+YearNamed = Literal["end", "start"]         # which calendar year names a year of the model's: the one it ends in, or starts in
 PATTERNS = {"4-4-5": (4, 4, 5), "4-5-4": (4, 5, 4), "5-4-4": (5, 4, 4)}     # weeks of the three months of a retail quarter
 
 
@@ -38,6 +39,7 @@ class Calendar:
     week_start: int = 0                   # the first day of `week`, 0 Monday … 6 Sunday (Looker's week_start_day)
     fiscal_start: int | None = None       # the first month of the fiscal year, 1 … 12 (Looker's fiscal_month_offset + 1); None: no fiscal keys
     retail: Retail | None = None
+    named: YearNamed | None = None        # the year that names a fiscal and a retail year (their labels); None: the end's for a fiscal year, the start's for a retail one (the NRF's)
 
     @property
     def units(self) -> tuple[Unit, ...]:

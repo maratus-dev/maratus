@@ -25,7 +25,7 @@ class BaseMeasures(Modifiers):
                 return tuple(d for d in dims if d in self.model.dimensions and not self.model.reachable(fact, self.model.dimensions[d]))
             ctx = replace(ctx, whole=_union(ctx.whole, far(self.request[0])), ignore=_union(ctx.ignore, far(self.request[1])))
         if x.funnel and (ctx.life or ctx.trim or ctx.shift or ctx.window or ctx.cut):
-            raise Conflict(f"{name}: a funnel's step takes filters, @total, @ignore and @share; not a life window, a trim, a shift, "
+            raise Conflict(f"{name}: a funnel's step takes filters, @total, @by, @ignore and @share(dimension); not a life window, a trim, a shift, "
                              f"a window over dates, @before or @after (yet)")
         _no_life_for_event(x, ctx.life)
         if ctx.like is not None:

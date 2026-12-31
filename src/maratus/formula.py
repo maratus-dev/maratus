@@ -24,12 +24,13 @@ from sqlglot.tokenizer_core import Token, TokenType
 from .decimals import widen
 from .domain import DOMAIN, in_domain
 from .expressions import parsed, quote_hint
-from .walks import rewritten
+from .walks import find, rewritten
+from .whole_numbers import MOST, TO_WHOLE, places_written, to_whole
 
 READ = "duckdb"                     # the dialect formulas and conditions are written in
 REF = "__ref"                       # placeholder columns standing for measure references in a parsed formula
 ALL_LEVELS = "all_levels"           # the last argument of rank(x, ..., all_levels): ranked among the rows of every level
-ALL_ROWS = "all"                    # rank(x, all): ranked over every row of the answer (DAX's RANK without PARTITIONBY)
+ALL_ROWS = "all"                    # rank(x, all), shrunk(x, n, all): over every row of the answer (DAX's RANK without PARTITIONBY)
 AS_OF = "as_of"                     # {as_of} in a condition: the request's as_of, a date (no dimension takes the name)
 CALLS = ("running", "first", "previous", "next",    # calculations over the answer that take keys of `by` after x, as rank does
          "forecast", "forecast_low", "forecast_high", "backtest_mae", "backtest_mase", "backtest_mape", "zscore", "anomaly",   # ... or a word (a method)
@@ -205,6 +206,9 @@ def parse_formula(text: str, names: frozenset[str]) -> Formula:
         pieces += [text[last:start], f"{REF}{j}"]
         last = end + 1
     tree = _parse(_all_named("".join([*pieces, text[last:]])), formula=True)
+    if any(places_written(node) is None for node in find(tree, *TO_WHOLE)):
+        raise FormulaError(f"round(x, n), trunc(x, n): n is a whole number from -{MOST} to {MOST}, written as such: round(x, 2), round(x, -3) to thousands; "
+                           f"not so in {text!r}")
     refs = [ref for _, _, ref in found]
     tree = widen(_profiles(tree, refs))
     tree = _shares(tree, refs)
@@ -378,13 +382,15 @@ def safe(node: exp.Expr) -> exp.Expr:
 
 
 def build(formula: Formula, parts: list[exp.Expr]) -> exp.Expr:
-    """The formula with reference j replaced by parts[j], each in parentheses, and its divisions and domains safe (safe())."""
+    """The formula with reference j replaced by parts[j], each in parentheses, its divisions and domains safe (safe()), its round, floor, ceil and
+    trunc told as a measure's `round` is (whole_numbers.py)."""
     def put(node: exp.Expr) -> exp.Expr:
         if isinstance(node, exp.Column) and not node.table and node.name.startswith(REF):
             part = parts[int(node.name[len(REF):])]
             return part.copy() if isinstance(part, (exp.Column, exp.Paren)) else exp.Paren(this=part.copy())
         return node
-    return exp.Paren(this=rewritten(rewritten(formula.tree.copy(), safe, *DIVISIONS, *DOMAIN), put, exp.Column))
+    tree = rewritten(formula.tree.copy(), to_whole, *TO_WHOLE)       # first: the domain of power writes a floor of its own
+    return exp.Paren(this=rewritten(rewritten(tree, safe, *DIVISIONS, *DOMAIN), put, exp.Column))
 
 
 @lru_cache(maxsize=4096)
@@ -417,6 +423,12 @@ def columns_in(text: str) -> tuple[str, ...]:
 def tables_in(text: str) -> tuple[str, ...]:
     """Table names that qualify columns in an SQL expression (`users` in `users.first_seen`)."""
     return tuple(dict.fromkeys(c.table for c in _parse(text).find_all(exp.Column) if c.table))
+
+
+def field_of(text: str, qualifier: str, table: str | None) -> tuple[str, ...]:
+    """`v.plan` where `v` is no table but a column with fields: (v, plan), the column and the path to its field; `t.v.plan` over the table t is the same."""
+    parts = next(([p.name for p in c.parts] for c in _parse(text).find_all(exp.Column) if c.table == qualifier), [])
+    return tuple(parts[1:] if len(parts) > 2 and parts[0] == table else parts)
 
 
 @lru_cache(maxsize=4096)

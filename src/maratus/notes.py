@@ -15,14 +15,14 @@ NoteCode = Literal["NO_LINK", "NO_ROWS", "GUARD", "GUARD_OFF", "NOT_TRIMMED", "T
     "LIFE_UNBOUNDED", "NOT_COHORT_SIZE", "DATED_BEFORE_ANCHOR", "TOTALS_WIDER", "STATE_DAY", "STATE_DAYS", "STATE_AXIS", "WHOLE_TABLE", "ARRIVALS", "AFTER_AS_OF", "DORMANT_SO_FAR", "CHART_POINTS", "HOUR_OF_DATE", "HOUR_TWICE", "HOURS_SO_FAR", "ROW_CLOCKS", "TIMEZONE_UNUSED", "BY_CLOCKS", "LIFE_MIXED", "VALUE_REPEATED", "NOT_IN_FORCE", "MANY_VALUES", "ALLOCATED", "WHOLE_ROWS",
     "ROWS_CUT", "APPROXIMATE", "CANDIDATES", "CHANGE_NOT_ADDITIVE", "CHANGE_COMPARED", "COMPARE_SAME", "WATERMARK", "NOT_RANKED", "PARTLY_LIVED",
     "SERIES_CUT", "FORECAST", "FORECAST_FACTORS", "FORECAST_METHOD", "FORECAST_SEASON", "BACKTEST", "ANOMALY", "PROJECTED", "SAMPLED", "NOT_ESTIMATED", "PADDED", "YOUNG_COHORTS", "NOISE", "SURVEY_INTERVALS", "SURVEY_NO_REPLICATES",
-    "WITHIN_NOISE", "INTERVAL_CLIPPED", "INTERVAL_FEW_ENTITIES", "INTERVAL_FEW_ALONE", "INTERVAL_TIED_THRESHOLD", "DEFINED", "WINDOW_SO_FAR", "UNUSED_NAME", "SPINE", "SPINE_LEFT_OUT", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "KEY_REPEATED", "KEY_READ_ONCE", "KEY_ROWS_DIFFER",
+    "WITHIN_NOISE", "INTERVAL_CLIPPED", "INTERVAL_FEW_ENTITIES", "INTERVAL_FEW_ALONE", "INTERVAL_TIED_THRESHOLD", "DEFINED", "WINDOW_SO_FAR", "UNUSED_NAME", "SPINE", "SPINE_LEFT_OUT", "FILTER_VALUE_NEAR", "FILTER_MATCHED_NOTHING", "PERIOD_CUTS_TOO", "KEY_REPEATED", "KEY_READ_ONCE", "KEY_ROWS_DIFFER",
     "KEYS_NOT_CHECKED", "DATA_ENDS", "DATA_GAP", "ROWS_WITHOUT_DATE", "ROWS_WITHOUT_ENTITY", "OTHER_ENTITY", "ENTITY_NOT_DECLARED", "PROFILE_NOT_CHECKED", "ORPHAN_ROWS", "UNITS_MIXED", "SNAPSHOT_SUMMED",
-    "VERSIONS", "VERSION_NOT_KEPT", "VERSION_ROWS", "VERSION_ALONE", "STORED_TOTALS", "TOTALS_LIKELY", "SUM_REPEATED", "COUNTER_FELL",
+    "VERSIONS", "VERSION_NOT_KEPT", "VERSION_ROWS", "VERSION_ALONE", "STORED_TOTALS", "TOTALS_LIKELY", "SUM_REPEATED", "COUNTER_FELL", "COUNTER_GAP", "ROWS_UNORDERED",
     "SAME_ENTITIES", "SAME_ENTITIES_LEFT_OUT", "SAME_ENTITIES_PARTLY", "KNOWN_AS_OF", "REVISION", "REVISION_NOT_ADDITIVE", "EXPERIMENT", "EXPERIMENT_ENDED", "SAMPLE_RATIO",
     "SAMPLE_RATIO_MISMATCH", "VARIANTS_MIXED", "UNITS_UNKNOWN", "CUPED", "EXPOSURE_DAY", "PEEKING", "SEQUENTIAL", "FDR", "REGRESSION_TO_MEAN",
     "ORPHANS_NOT_COUNTED",
     "RUNNING_NOT_ADDITIVE", "PER_EMPTY_LEFT_OUT", "NO_ROWS_NO_GROUP", "FILTER_DISJOINT", "STREAK_FROM_PERIOD", "SERIES_PER_PART",
-    "AS_OF_DATA", "SQL_AS_OF_NOW", "SHARE_ABOVE_ONE", "START_COUNTED", "ROWS_ABOVE_TOTAL", "SHARE_IN_TOTAL", "SHARE_OF_FILTERED", "DISTINCT_SUMMED", "EMPTY_SKIPPED", "MISSING_CODES", "TIED_AT_CUT",
+    "AS_OF_DATA", "SQL_AS_OF_NOW", "SHARE_ABOVE_ONE", "START_COUNTED", "ROWS_ABOVE_TOTAL", "SHARE_IN_TOTAL", "TOTAL_ROUNDED", "SHARE_OF_FILTERED", "DISTINCT_SUMMED", "EMPTY_SKIPPED", "MISSING_CODES", "TIED_AT_CUT",
     "INTERVALS_ENDED_EARLY", "INTERVALS_OVERLAP", "ROWS_REPEATED", "COLUMN_TYPE", "CASE_IGNORED", "SERVER_DATE", "ORPHANS_IN_DATA", "CAVEAT", "PARAMETER_DEFAULT",
     "HIERARCHY_BROKEN", "HIERARCHY_NOT_CHECKED",
     "LIFETIME_FIT", "LIFETIME_UNSURE", "PER_VALUE", "PRIVATE"]
@@ -40,7 +40,9 @@ CODES: dict[NoteCode, str] = {
                    "differ from the measure asked alone",
     "TRIM_KEYS_DIFFER": "a trimmed measure falls in other rows of the breakdown than the ones its outliers are ranked in",
     "SHARE_ALWAYS_ONE": "a share whose part and whole are the same, or of a dimension the answer is not broken down by: always 1",
-    "COMPARE_SAME": "@delta or @relative_change of a measure whose context already has that shift: always 0",
+    "COMPARE_SAME": "a shift that brings no other period into a row, so that the measure is beside itself: the context already has the shift; no `period` and no calendar key says "
+                    "which days to compare and the shift leaves no row out (always 0); a breakdown or a filter by a column read from the row's own date (a joined table of dates), "
+                    "or by the cohort of a life window, which a shift does not move",
     "WATERMARK": "a fact with a watermark is read up to its own last day of data, where that comes before as_of: that day is the "
                  "fact's as_of, so nothing after it is read and its measures are empty where as_of would leave them empty",
     "AS_OF_DATA": "the request is as of the last complete day of its data (`as_of: data`): the day, and the facts whose last days of data "
@@ -208,6 +210,8 @@ CODES: dict[NoteCode, str] = {
     "FILTER_MATCHED_NOTHING": "a filter of the request names values that are in no row of the data (its dimension's table, or the "
                               "fact's rows of the period): the note says which, and how the data writes them when only case or "
                               "spaces differ (looked for in the statement the answer comes from)",
+    "PERIOD_CUTS_TOO": "`period` and a filter on another date ask for the same days: `period` cuts the rows by their own date too, so what happened later to those the "
+                       "filter keeps is not counted",
     "KEY_REPEATED": "a table with a key has rows that repeat a value of it, and the answer counts them as they stand (a fact's own rows, or a table no one "
                     "row per key can be made of): the numbers over those rows are too large (read in the engine's data profile, once)",
     "KEY_ROWS_DIFFER": "a filter, a condition, a value, `by` or a cohort of the answer reads a column on which the rows of a repeated key differ: it is empty for them, so their "
@@ -268,6 +272,7 @@ CODES: dict[NoteCode, str] = {
                      "counted on the day of the start, so it is no retention",
     "ROWS_ABOVE_TOTAL": "with `totals`, the rows of a distinct count add up to more than its total: one met in several rows is counted in each, once in the total",
     "SHARE_IN_TOTAL": "with `totals`, a product with a share of the whole (`x / x@total(k) * y`): its rows do not add up to the totals row, where the share is 1",
+    "TOTAL_ROUNDED": "with total rows, the rounded rows of a sum add up to another number than its rounded total, which is counted and then rounded",
     "SHARE_OF_FILTERED": "a share of a total over a dimension (`x@share(d)`, `x / x@total(d)`) in a request with a filter on d: the total is of the values the filter keeps, not of "
                          "all; `x / x@total(d)@ignore(d)` is the share of all",
     "DISTINCT_SUMMED": "a nested sum of a distinct count (players per day, added up) is more than the distinct count of the same rows: one met in several groups is "
@@ -292,9 +297,12 @@ CODES: dict[NoteCode, str] = {
     "STORED_TOTALS": "a fact holds rows that are totals of its other rows (`stored_totals`): whether each measure read the totals or the rows beside them",
     "TOTALS_LIKELY": "a column of a fact has a value named as a total (All Grades, Total, Overall) that the model does not declare, and the answer adds its rows to "
                      "the others",
+    "ROWS_UNORDERED": "rows of a fact are at one moment and nothing orders them (`ties`), and the answer reads their order (row_number, the row before or after, the end of an interval by the "
+                      "next row): the number follows how the rows are stored; how many, by the data profile",
     "SUM_REPEATED": "a sum adds up a value that is the same on every row of one key of its fact (the freight of an order, on each of its lines), by the data profile: "
                     "the sum by the rows and once per key",
     "COUNTER_FELL": "how many readings of a counter are below the one before, and what the fact's `reset` makes of them",
+    "COUNTER_GAP": "how much of a counter's growth is over a gap in the readings that began before the period, and how many counters were last read before the period's last day",
     "VERSION_ALONE": "@version(previous): how many of the records read have one version only, so that a difference with it takes them whole",
     "SAME_ENTITIES": "@same_entities (like-for-like): only the rows of the entities present in both compared periods (or, with all, "
                      "in every period of the answer) are counted; presence is a row of the measure's fact or of entity.present",
@@ -355,8 +363,21 @@ class LeftOut(Note):
 
 
 class Partly(Note):
-    """A PARTLY_LIVED that names rows of the answer: `run` leaves it out where the answer has none of them, and says `instead` who is left out."""
+    """A PARTLY_LIVED that names rows of the answer: `run` leaves it out where the answer has none of them, and says `instead` who is left out. Where it has, `later`
+    says who is after the last of them, the cohorts wholly too young: no row of the answer stands for them."""
     instead: tuple[LeftOut, ...] = ()
+    later: tuple[LeftOut, ...] = ()
+
+
+class Unranked(Note):
+    """A NOT_RANKED, said by the compiler as a rule: `run` leaves it out where the rows the answer reads have none such (Unsaid), or by the data profile where the
+    statement does not count them."""
+    fact: str               # whose rows they are
+    guests: bool            # rows without an entity, which the profile counts; else without a value of the trim's `per`
+
+
+class Unsaid(Note):
+    """The text of a compiled note that the counts of the statement `run` sends found nothing of: `run` leaves the note out."""
 
 
 def as_dict(note: Any) -> dict[str, str]:

@@ -64,6 +64,9 @@ class Postgres(DuckDB):
         out.functions = replace(self.functions, asks_valid=False)        # type: ignore[misc]
         return out
 
+    def letters_t(self, x: Piece) -> exp.Expr:
+        return t.cast(x, "VARCHAR")
+
     def _prepare(self, tree: exp.Expr) -> exp.Expr:
         tree = rewritten(rewritten(tree, _pg_weekday), _text_starts)
         return apart(first_rows(tree)) if self.plans else tree

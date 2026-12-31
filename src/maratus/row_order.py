@@ -18,6 +18,7 @@ from .model.fits import Link, marked_t
 from .model.neighbours import ROW
 from .model.pairs import paired_t
 from .one_row import by_key
+from .sqltree import Piece
 
 
 def _keys(date: str, times: Sequence[str]) -> list[exp.Expr]:
@@ -43,6 +44,14 @@ def ties_t(f: Fact, alias: str, last: bool = False) -> list[exp.Ordered]:
 
 def order_t(f: Fact, alias: str) -> list[exp.Ordered]:
     return [*(t.ordered(x) for x in stands_t(f, alias)), *ties_t(f, alias)]
+
+
+def after_t(f: Fact, alias: str, x: Piece) -> exp.Expr:
+    """SQL over `x` on the next row of the same `until_next` key: none after a row without a value of it, which is of no key, as an empty key equals
+    nothing (the derived rows of a fact of changes all have one)."""
+    key = t.column(str(f.end), alias)
+    following = t.window(t.func("lead", x), [key], order_t(f, alias))
+    return following if f.changes is not None or f.end in f.not_null else t.case([(t.not_(t.is_null(key.copy())), following)])
 
 
 def neighbours_t(f: Fact, alias: str, last: bool = False) -> list[exp.Ordered]:

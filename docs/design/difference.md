@@ -383,7 +383,8 @@ may hold as a model read untrusted), and the difference of stage 1.
    aggregate: the base measure of that fact with the same aggregation and expression (compared as sqlglot writes
    them) and the same `where` (the query's `FILTER (WHERE ...)`), else the one with the same aggregation and
    expression and the fewest conditions, its difference a gap (`revenue counts only the rows where user_session IS
-   NOT NULL; the query counts every row`). An aggregate no measure has (another expression, another aggregation)
+   NOT NULL; the query counts every row`). `count(column)` is read as the model's count of the rows, and `count(*)` as its
+   count of a column, where it has only the other: a gap where the column has empty values. An aggregate no measure has (another expression, another aggregation)
    refuses the query. A select item of several aggregates becomes a formula of the request over those measures. A
    formula of a request takes only the operators and functions `with_formulas` takes; any other one (`//`, `||`,
    `CAST`, a string function, ...) refuses the query by name when it is read, never when it is later run (22 Dec
@@ -408,7 +409,8 @@ may hold as a model read untrusted), and the difference of stage 1.
    by another difference. Refused: `totals`, `subtotals`, `split`, a reading whose `by` is not the
    request's, and what stage 1 refuses.
 5. **The answer.** `Reading` (`request`, `gaps`, `sql`: the query regenerated); the difference as a `Result` as
-   `engine.difference` gives it, with the note `DIFFERENCE_OUTSIDE` (the reading as a request, the gaps).
+   `engine.difference` gives it, with the note `DIFFERENCE_OUTSIDE` (the reading as a request, the gaps; and what the query does that is
+   easily missed, `Reading.missed`, docs/design/drafts.md).
 
 ### SQL over MCP
 

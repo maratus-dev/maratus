@@ -22,8 +22,10 @@ measure's `date`); the rules in SEMANTICS.md, sections 2-5.
    measure of a request and on Sunday for another (Snowflake's session parameter answers one request two ways).
    `week_start` moves `week` everywhere: its key, its spine, `last(n, week)`, `to_date(week)`, relative periods.
 2. **A calendar key's value is the first day of its period**, as `month` is: `fiscal_quarter` 2026-02-01,
-   `retail_month` 2026-04-05. Labels such as FY2026-Q1 are not built: the date sorts and joins, a label can
-   be written from it.
+   `retail_month` 2026-04-05: the date sorts and joins. Its label (`FY2027-Q1`, `2026 P04 W2`) travels beside it, made once the
+   rows are read (key_labels.py), so the SQL is the same. Tools differ in the year's name: Looker names a fiscal year by the calendar year it
+   starts in, Power BI's samples and dbt's fiscal calendar by the one it ends in, the NRF its retail year by the start. One key, `year_named`; absent, the
+   end for a fiscal year and the NRF's for a retail one.
 3. **Fiscal periods are months.** A fiscal quarter is three months from the fiscal year's first month; a shift by a
    fiscal quarter or year is a shift by 3 or 12 months (a month end stays a month end), as Looker and Tableau.
 4. **Retail periods are weeks.** A retail year has 52 or 53 whole weeks and ends with the week that ends nearest (or
@@ -74,5 +76,4 @@ measure's `date`); the rules in SEMANTICS.md, sections 2-5.
 ## Not built
 
 Shifts and windows by retail months and quarters; a calendar table of the model (MetricFlow's time spine with custom
-columns, holidays, a 13-period calendar); `@date(name)` in a request; nested measures `per: fiscal_quarter`; labels of
-calendar keys (FY2026-Q1).
+columns, holidays, a 13-period calendar); `@date(name)` in a request.

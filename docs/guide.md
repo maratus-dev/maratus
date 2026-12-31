@@ -144,11 +144,11 @@ To see the SQL, call `print(engine.sql(request))`. To keep the answer, call `eng
 days, divided by the number of customers. Only cohorts that have lived 30 days by `as_of` count: a customer who came
 yesterday has not had 30 days to spend in, and would pull the average down. `as_of` is the last complete day
 (yesterday when a request gives none): no measure reads a row dated after it, so a request as of a past day answers as
-the tables stood that evening.
+the tables stood that evening. `cohort` keeps the customers who came on these days, here January to March.
 
 ```python
 engine.show({"measures": ["new_customers", "arpu@D30", "arpu@D30@completed", "completed_arpu@D30"],
-             "by": ["cohort_month"], "as_of": "2026-05-31"})
+             "by": ["cohort_month"], "cohort": ["2026-01-01", "2026-03-31"], "as_of": "2026-05-31"})
 ```
 
 ```text
@@ -157,20 +157,18 @@ cohort_month  new_customers  arpu@D30  arpu@D30@completed  completed_arpu@D30
 2026-01-01              110  1,148.94  —                             1,041.08
 2026-02-01              128  2,569.41  —                             2,326.56
 2026-03-01              135  1,852.99  —                             1,729.55
-2026-04-01               27  3,302.96  —                             3,134.45
 note: new_customers@completed@D30: empty, because customers has no link to status
-note: revenue@D30, new_customers@D30, revenue@completed@D30: empty in the rows after 2026-05-02, the last cohort day old enough for D30 by as_of (2026-05-31): a cohort too young for the window has no value yet, not 0
-note: revenue@D30, revenue@completed@D30: the data of orders ends on 2026-05-09 (the day of its latest row, by the data profile), before as_of (2026-05-31): the cohorts after 2026-04-10 are shown as if they had lived the whole window, and the days they lived after 2026-05-09 are not loaded: their values are not final; `as_of: data` leaves such cohorts out
 ```
 
-Read the notes. `arpu@D30@completed` applies the filter to both parts of the formula, and the customers table has no
+Read the note. `arpu@D30@completed` applies the filter to both parts of the formula, and the customers table has no
 order status, so that column is empty, and the engine says why instead of dropping the filter. `completed_arpu` puts the
-filter where it belongs, on the revenue only. The second note says what a cohort month with no customer old enough
-would show: empty, not 0 (here every cohort month has some; with `as_of` on 15 April, April's would be empty). The
-third is about the data: the shop's last order is of 9 May, so of the customers who came after 10 April nobody was seen for
-30 days, though `as_of` says that they lived them, and April's ARPU is not final. With `as_of` on 9 May the April row counts
-its customers of 1 to 10 April alone, and a note says that only a part of that month has lived 30 days yet;
-`complete(arpu@D30)` in a request's `formulas` marks such rows, true or false.
+filter where it belongs, on the revenue only.
+
+Why not April? The shop's last order is of 9 May, so of the customers who came after 10 April nobody was seen for 30 days. Leave
+`cohort` out and April has a row, with a note (`DATA_ENDS`) that its value is not final. With `as_of: data`, the last day the
+data has, April's row counts its customers of 1 to 10 April alone, and the note (`PARTLY_LIVED`) says that only a part of the
+month has lived 30 days yet; `complete(arpu@D30)` in a request's `formulas` marks such rows, true or false. A cohort month with
+no customer old enough is empty, not 0.
 
 ## 6. The triangle
 
@@ -190,7 +188,7 @@ cohort_month  life_month  retention      arpu
 2026-03-01             0       1.00  1,852.99
 2026-03-01             1       0.58    484.62
 2026-04-01             0       1.00  3,302.96
-note: buyers, revenue by life_month: the data of orders ends on 2026-05-09 (the day of its latest row, by the data profile), before as_of (2026-05-31): the steps of a cohort that reach past 2026-05-09 are 0 or not final because their days are not loaded, not because nothing happened; `as_of: data` shows only the steps the data holds whole
+note: buyers, revenue by life_month: 0 or not final in the steps of a cohort that reach past 2026-05-09: the data of orders ends on 2026-05-09 (its latest row, by the data profile), before as_of (2026-05-31), so their days are not loaded; `as_of: data` shows only the steps the data holds whole
 ```
 
 `life_month` 0 is days 0 to 29 of each customer's life, 1 is days 30 to 59; day 0 is the day of the first order. A cell is shown once its whole cohort has
@@ -203,7 +201,7 @@ A few large customers move an average a lot. `no_whales` removes the customers a
 counted in each row of the breakdown separately:
 
 ```python
-engine.show({"measures": ["arpu@D30", "arpu@D30@no_whales"], "by": ["cohort_month"], "as_of": "2026-05-31"})
+engine.show({"measures": ["arpu@D30", "arpu@D30@no_whales"], "by": ["cohort_month"], "cohort": ["2026-01-01", "2026-03-31"], "as_of": "2026-05-31"})
 print(engine.explain("arpu@D30@no_whales"))
 ```
 
@@ -213,9 +211,6 @@ cohort_month  arpu@D30  arpu@D30@no_whales
 2026-01-01    1,148.94            1,131.17
 2026-02-01    2,569.41            1,741.93
 2026-03-01    1,852.99            1,174.89
-2026-04-01    3,302.96            1,363.07
-note: revenue: the rows of orders without an entity (customer_id empty) are not ranked by no_whales: they are kept, whole (`unranked: drop` on the trim leaves them out)
-note: revenue@D30, revenue@D30@no_whales: the data of orders ends on 2026-05-09 (the day of its latest row, by the data profile), before as_of (2026-05-31): the cohorts after 2026-04-10 are shown as if they had lived the whole window, and the days they lived after 2026-05-09 are not loaded: their values are not final; `as_of: data` leaves such cohorts out
 arpu@D30@no_whales = (revenue@D30@no_whales / NULLIF(new_customers@D30@no_whales, 0))
   revenue@D30@no_whales: sum of amount in orders; days 0..29 of each entity's life, cohorts that lived 30 days by as_of; without the entities above the 0.99 quantile of revenue@D30 in each row of the breakdown
   new_customers@D30@no_whales: count of rows in customers; cohorts old enough for 30 days by as_of; without the entities above the 0.99 quantile of revenue@D30 in each row of the breakdown
@@ -225,8 +220,8 @@ The whales are removed from both the revenue and the number of customers, so the
 February the revenue per customer is a third lower without them. `new_customers@D30@share(no_whales)` is the share of customers
 kept. To keep every customer and count a whale as the 99th percentile instead (winsorizing), declare
 `capped: {cap: {measure: revenue, quantile: 0.99}}` and ask for `arpu@D30@capped`.
-The note says what the trim cannot rank: an order without a customer (a guest's) is no customer's, so it is kept
-whole; `unranked: drop` on the trim leaves such orders out. A trim can rank other things than the entity too:
+An order without a customer (a guest's) is no customer's and cannot be ranked: it is kept whole, and a note says so
+where the data has such orders; `unranked: drop` on the trim leaves them out. A trim can rank other things than the entity too:
 `no_big_orders: {trim: {measure: revenue, per: order, drop_above: 0.99}}`, with a dimension `order` (the order's id), leaves out the
 largest 1 % of the orders of each row.
 

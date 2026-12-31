@@ -132,9 +132,14 @@ By `[month, year]` the same words started again each January. Nothing said so. F
    week, `day_of_week` in a week, `hour_of_day` in a day, and with three keys (`year`, `month_of_year`, `day_of_month`): wherever no longer period holds two of the finer ones with one
    number. DAX and Tableau, whose year and month are often such numbers, go from December to January there. Until the evening of 23 Dec 2026 each month number was a series over the
    years: "the same month a year before" has its own word (`x@shift(-1, year)`), and by name it is `previous(x, month_of_year)`. The date is computed from the two (`calcs_along.start_t`) and written into the
-   windows. A forecast is refused beside a part: the rows to come are not filled for it. A part that names no period (`day_of_week` by month) is a key of its own: the Mondays of
+   windows. A forecast adds the rows to come by the same two keys, over New Year too. A part that names no period (`day_of_week` by month) is a key of its own: the Mondays of
    the next month, with the note `SERIES_PER_PART`.
 7. Whole is asked of the key they go along: July is whole in a year that is not.
 8. In the groups of a nested measure they go along the key of `per`, over the answer's longer periods. Under a window over dates on the nested measure, or a shift that cuts the
    groups, they are refused (they were computed over the wrong key).
-9. SQL read into a request (`difference_sql`, the PostgreSQL endpoint, drafts) follows: `PARTITION BY year ORDER BY month` is `running(x, year)`.
+9. **Two steps of one life** follow the same rule. By `[life_quarter, life_month]` a calculation goes along the months, the quarter a label; the first step of `by` was the key before, so
+   `running(orders)` of one cohort gave 1206, 198 for 1206, 1404, and by `[life_month, life_quarter]` the right numbers. Which step tells which is read from the days: 30 days a month and 90
+   a quarter, so a month tells its quarter, and a week (7) tells neither. Weeks and months of life cut each other as those of the calendar do: refused. Steps by the calendar are counted from
+   the period the life starts in, so a month tells its quarter only beside `cohort_month` (or a finer cohort key). Of an axis the day tells the week; the hour counts from a moment and the day from a
+   date, so an hour lies in two days. `fill` crossed the two steps and added rows of 0 no life has (the month 4 of the quarter 0); it adds the pairs a day of life has.
+10. SQL read into a request (`difference_sql`, the PostgreSQL endpoint, drafts) follows: `PARTITION BY year ORDER BY month` is `running(x, year)`.

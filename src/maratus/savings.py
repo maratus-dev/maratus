@@ -16,6 +16,7 @@ Saving: TypeAlias = Literal[
     "values_together",   # dimensions of one `per` over the same rows are counted by one GROUP BY (builder/lookups.value_groups)
     "months_first",      # the rows of a month are one before they meet the windows (builder/windows.step_day_t)
     "spans_first",       # the rows of a snapshot are counted by their span first (builder/state_running.spans_told)
+    "starts_less_ends",  # a state's sum of exact numbers, or of doubles kept as decimals, is its starts less its ends, not blocks of days (builder/state_floats.py)
     "one_sort",          # the values of the nearest row that fits come of one sort (model/neighbours._in_one_sort)
     "text_days",         # a bound on a date made from text is asked of the time the text says (dialect_days_bounds)
     "total_beside",      # the total rows come from the scan of the rows (compiler._one_scan)

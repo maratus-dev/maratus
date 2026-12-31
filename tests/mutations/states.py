@@ -5,6 +5,13 @@ from .kinds import CORE, STATES, Mutation
 
 M = Mutation
 MUTATIONS: tuple[Mutation, ...] = (
+    M("states_nobodys_row_ends_nobodys", "states", "row_order.py",
+      "return following if f.changes is not None or",
+      "return following if True or",
+      "a row without a value of the until_next key ends the one before it that has none: 2 rows hold 27, not 3 that hold 32", ("test_order_of_events.py",)),
+    M("stages_merged_twice", "states", "builder/once.py",
+      "and any(self.by[j].name in self.emptied for j in self.stage_keys(i)))", "and False)",
+      "a membership of the customer's first month and after it counts twice in the total of the rows shown", ("test_stages_merged.py",)),
     # --- states: rows of interval facts held on days (builder/states.py, state_rows.py) ---
     M("state_end_day_held", "states", "builder/state_rows.py",
       't.compare(eve(), ">=", rd())',
@@ -38,4 +45,12 @@ MUTATIONS: tuple[Mutation, ...] = (
       "return dim.before and a_day(self.m.facts[str(dim.state)].date)",
       "return False",
       "a row that starts on a day is in force just before the time of the event that started it: no new users", ("test_before_the_day.py",)),
+    M("doubles_taken_away", "states", "number_kinds.py",
+      '== "exact" else "double"',
+      '== "exact" else "exact"',
+      "a state's doubles added at the start and taken away at the end: -3.55e-15 is left of rows that ended, and a ratio of it is any number", ("test_state_floats.py",)),
+    M("block_of_a_day_twice", "states", "builder/state_floats.py",
+      'where=t.compare(_c("__w", "r"), ">", t.lit(0)))',
+      'where=t.compare(_c("__w", "r"), ">=", t.lit(0)))',
+      "a row held on one of the days read alone is in both halves of its block: counted twice", ("test_state_floats.py",)),
 )

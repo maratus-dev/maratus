@@ -1,6 +1,6 @@
 # Databases
 
-The seven databases, their differences, a result cache. [Back to the README](../README.md).
+The seven databases, their differences, one DuckDB for several, a result cache. [Back to the README](../README.md).
 
 ## Databases
 
@@ -30,7 +30,7 @@ The same on every database:
 - Written the database's own way, so write what you mean: a time or a double cast to a text (use `strftime`, `round`), `//` of two doubles (use
   `floor(x / y)`), and a double exactly between two whole numbers cast to an integer (2.5 is 2 in DuckDB, 3 elsewhere: use `round(x)`).
   `strptime` and `try_strptime` read a written format of `%Y %m %d %H %M %S`, `%B` and `%b` (month names in English; on SQL Server a name
-  alone); another format of `try_strptime` is refused by name.
+  alone); another format of `try_strptime` is refused by name, and on SQL Server one of `strptime` too.
 - A part of a date or a time in a model's SQL is DuckDB's number everywhere, however it is written: `hour(x)`,
   `date_part('hour', x)`, `extract(hour FROM x)`, and `date_trunc`, `date_diff` and `date_sub` by any unit. The week and
   its year are ISO's, `dayofweek` counts from 0 on Sunday, `second` is whole, `millisecond` and `microsecond` hold the
@@ -42,7 +42,7 @@ The same on every database:
   note `COLUMN_TYPE` says so.
 - A time compared with a day is compared with the midnight that starts it: `shipped_at <= DATE '2026-03-31'` leaves
   out the rest of the 31st.
-- `round:` of a measure takes a half away from zero and gives the same number everywhere. `round()` in your own SQL
+- `round:` of a measure takes a half away from zero and gives the same number everywhere, and so does `round(x, n)` in a formula. `round()` in the SQL of a column
   goes by the database's arithmetic for a double that only looks like a half: `round(2.675, 2)` of a double is 2.67 in
   DuckDB and 2.68 where PostgreSQL goes through an exact number.
 - A date plus days in a model's SQL (`signup_date + 6`) is translated only where the engine knows it is a date;
@@ -285,6 +285,33 @@ so `{"sort": ["city", "asc"], "limit": 1}` answers Berlin on the first and Ämme
 column's collation (its default ignores case, and trailing spaces never count: `'DE '` and `'DE'` are one key, noted
 `PADDED`). For DuckDB's answers keep text keys in a binary collation (PostgreSQL `COLLATE "C"`, SQL Server
 `Latin1_General_100_BIN2_UTF8`); `tests/test_dialect_edges.py` checks it.
+
+## One DuckDB for several
+
+A DuckDB file is open in one process that writes, or in several that only read. For several people or assistants on one database, one
+process holds it and the others ask it: DuckDB 2.0's server, whose address goes where the path of a file goes.
+
+```bash
+duckdb -readonly shop.duckdb -serve                                      # listens on localhost alone, port 9494
+python -m maratus mcp model.yaml quack:localhost              # an assistant's server; as many as there are assistants
+python -m maratus check model.yaml quack:localhost
+```
+
+```python
+engine = Engine.from_file("model.yaml", con="quack:localhost")           # with a token of your own: con=served("quack:localhost", token), from maratus.quack
+```
+
+- Each statement runs in the server whole, and its rows come back. A connection of your own that attached the server, or was routed with `CONNECT`, does not do
+  for the engine: `CONNECT` holds for one cursor, and what is only attached DuckDB partly runs in the client, where it refuses a statement that reads several tables.
+- The token is DuckDB's: `-serve` keeps one in the secrets of the user who runs it, and an engine of the same user finds it. For another user or machine,
+  once: `CREATE PERSISTENT SECRET (TYPE quack, TOKEN '...', SCOPE 'quack:HOST')`. It is on no command line of this library.
+- The engine only reads, but over this protocol a client cannot open a database read-only: whoever holds the token may write what the server may. So the server is
+  the one to open it read-only (`-readonly`).
+- On another machine, put a proxy with TLS before the server, as [DuckDB's documentation](https://duckdb.org/docs/current/quack/security) says.
+- An engine is safe for threads: each has a session of its own on the server. `df`, `pl`, `arrow` and `numpy` are built from the rows, as DuckDB hands over nothing else here.
+
+Tested on DuckDB 2.0.1, server and client on one machine: the answers over the server are compared with those in the process. Not tested: another machine, a proxy,
+and `CONNECT` to a PostgreSQL or a MySQL.
 
 ## A load after the engine was made
 

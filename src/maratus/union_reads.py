@@ -64,7 +64,7 @@ def _made(model: Model, f: Fact, log: Fact, u: TableUnion, part: str) -> bool:
 def _allows(a: Allowed, part: str) -> bool:
     """Whether a filter's values allow the name (its bounds are not looked at: a name is no number)."""
     return ((a.one_of is None or part in a.one_of) and (a.none_of is None or part not in a.none_of) and not a.empty
-            and (a.prefix is None or part.startswith(a.prefix)))
+            and all(m.holds(part) for m in a.texts))
 
 
 def _may(x: exp.Expr, part: str, is_part: Callable[[exp.Column], bool]) -> bool:

@@ -23,7 +23,7 @@ last digits, two runs of one database may, and `sort` with `limit` cuts between 
 1. **A key of the measure, `round: 2`, not a type.** A decimal type is the table's to declare (a sum of DECIMALs is exact already on every database); the model cannot
    change the column, it can say what the number means. Whole places from 0 to 6: the engine tells two sums of floats apart by 6 places everywhere else.
 2. **Only the answer rounds.** A formula, a nested measure, a guard, a trim, a dimension from a measure, a share of it read the value as computed: a profit of
-   rounded parts is wrong by a cent (1.004 - 0.996 is 0.01, of rounded parts 0). A formula that should be rounded has its own `round` (a request's formula: `round(x, 2)`).
+   rounded parts is wrong by a cent (1.004 - 0.996 is 0.01, of rounded parts 0). A formula that should be rounded has its own `round` (a request's formula: `round(x, 2)`, the same number).
 3. **What the answer does with its rows reads the rounded value**: `sort`, `limit`, `others`, `having`, and `rank(x)`: two rows shown alike share a rank. Sorted
    by hidden digits, the rows shown would look out of order.
 4. **A total is counted, then rounded**, as every total here is counted again: it can differ by a cent from the sum of the rows shown, as in DAX.
@@ -38,7 +38,19 @@ last digits, two runs of one database may, and `sort` with `limit` cuts between 
 8. **What reads the numbers on has them as computed**: a difference, changes, drivers, an experiment, the invariants. The parts of a rounded difference would not add up.
    A feature table, a series, a saved request are answers: rounded.
 
+9. **`round(x, n)` in a formula is the same rounding**. It was the database's: `round(orders / 200, 2)` of 543 orders was 2.71 on DuckDB (2.715 is 2.71499999999999986 in binary)
+   where the same measure with `round: 2` said 2.72, on 36 of the shop's 127 days. SQL's own answer is no rule here, for the seven databases do not agree on it. `n` is written as a number, from -15 to
+   15: the digits a double holds.
+10. **`floor`, `ceil` and `trunc` in a model's formula are read by it too**: floor(0.29 * 100) is 28 on every database, for the product is 28.999999999999996; a whole number met but for the last digit is that number. They
+    are written `floor(x + 0.0000005)`, not `floor(round(x, 6))`: from about 10^12 on a double times 10^6 and back may be the one below, and floor would take 1 off a whole number. A request's formulas do not have these
+    three. A cast to an integer, `//` and `%` stay the database's, as does everything in the SQL of a column, where an exact DECIMAL is to stay one.
+11. **A note where rounded rows do not add up to the rounded total** (`TOTAL_ROUNDED`), decided from the numbers shown: docs/design/warnings.md.
+
+12. **`units: {EUR: {round: 2}}`, not a `round` of the whole model**. The unit of a measure is known (`unit:`, model/units.py), so revenue, the average basket and the profit get
+    their places from one line, and a price per item or a conversion of 0.0342 does not. A default of the model would give 0.03 for the conversion: the places belong to what is measured. It is a mapping per
+    unit so that what else holds for a unit has a place. A formula of a request is left alone: it says what it wants itself.
+
 Refused at load: on a count or a count of distinct values, on a formula whose value is true or false, text or a payback's step (nothing to round), other than 0 to 6 places
 (to thousands: divide in the formula and say so in the label). A `define` of the request keeps the `round` of the measure it copies, unless it counts.
 
-Not built: a default for the whole model or for a `unit` ("every EUR to 2"); a note that a total differs from the rows shown.
+Not built: a `round` for the whole model (decision 12).

@@ -171,7 +171,7 @@ def test_how_many_records_have_no_version_before_the_last(city):
     (note,) = alone({"by": ["month"]})
     assert "1 of the 4 records read has one version only" in note and "amount - amount@version(previous) takes the whole of it" in note
     assert "1 of the 2 records" in alone({"filters": {"line": ["aid", "pay"]}})[0]
-    assert alone({"filters": {"line": ["tax"]}}) == [] and alone({"by": ["month"], "totals": True}) == []
+    assert alone({"filters": {"line": ["tax"]}}) == [] and alone({"by": ["month"], "totals": True}) == [note]
     assert "3 of the 3 records read have" in alone({"filters": {"published": ["2026-02-10"]}})[0]       # among the versions the filter keeps
 
 

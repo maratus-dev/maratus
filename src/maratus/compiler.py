@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -110,8 +110,12 @@ from .experiments_sql import wrapped as experiment_sql
 from .filter_tree import FilterTree
 from .filter_values import near_notes
 from .formula import columns_in, qualify
+from .gaps_beside import read_beside
 from .groups_read import with_read_columns
 from .hierarchy import nodes
+from .idle_shifts import shifts_read
+from .kept import Built, comment, kept, read_once, relied
+from .key_labels import label_rules
 from .known import facts_read, known_note, known_tables
 from .limits import MAX_LIMIT, shallow
 from .lives_end import lives_read
@@ -120,12 +124,12 @@ from .model import ADDITIVE, COHORT, ENTITY, Fact, Model, Rollup, over_time, ste
 from .model.neighbours import reading
 from .model.refs import each_of
 from .notes import Note
-from .orphans import Hoisted, counted_joins, counted_through, lifted, not_counted_notes, rollup_missing_joins, uncounted
+from .orphans import Hoisted, counted_joins, counted_through, filtered_joins, left_by_filters, lifted, not_counted_notes, rollup_missing_joins, uncounted
 from .others import keeping
 from .per_value import stacked
 from .probe import listed, probe_of
 from .projected_totals import LEVEL, Summed, placeholders_t, refused, stacked_t, summed
-from .recorded import recording
+from .recorded import recording, recording_apart
 from .repeated import assumed, read_keyed
 from .request import (
     ESTIMATE,
@@ -187,7 +191,7 @@ def compile_query(model: Model, query: Query | dict[str, Any], tables: dict[str,
     `alternatives` (nearest.py)."""
     shallow(query)              # before the rest: a request nested too deep has no nearest one either
     try:
-        with recording() as read, grouping() as groups, counted_joins() as joins, rollup_missing_joins() as rolled_missing:          # recorded where the builder writes them
+        with recording() as read, grouping() as groups, counted_joins() as joins, filtered_joins() as cut, rollup_missing_joins() as rolled_missing:          # recorded where the builder writes them
             if isinstance(query, dict) and query.get("experiment") is not None:     # an A/B test: a request of the model built for it
                 on, body, plan, said = experiment_request(unrounded(model), query)
                 answer = _draft(on, body, tables, dialect, None, known, key_checks)
@@ -216,7 +220,7 @@ def compile_query(model: Model, query: Query | dict[str, Any], tables: dict[str,
     if made := made_now(on, read, c.as_of):
         notes = (*notes, made)
     unique = assumed(model, read, lambda t: standing(model, t, tables, d))
-    return replace(c, joins=read_keyed(model, read), assumes=unique, notes=notes, uncounted=uncounted(on, joins_kept, counted))
+    return replace(c, joins=read_keyed(model, read), assumes=unique, notes=notes, uncounted=uncounted(on, joins_kept, counted), filtered=left_by_filters(on, cut))
 
 
 def _prepared(model: Model, query: Query | dict[str, Any], dialect: DialectLike) -> tuple[Model, Query, Horizon | None, list[Note], DuckDB]:
@@ -340,6 +344,7 @@ def _draft(model: Model, query: Query | dict[str, Any], tables: dict[str, str] |
     samples = {n for x in model.samples.values() for n in x.tables}
     stored = {k: v for k, v in built.items() if k in samples}        # the tables of the model's stored samples
     built = {k: v for k, v in built.items() if k not in samples}     # a rollup's day, and a day per month of a partitioned one (name@2026-04)
+    built = rollups.of(built) if isinstance(rollups, Built) else built
     if q.snapshot is not None or q.sample is not None or q.intervals is not None:   # a rollup holds the rows as they were when it was
         built = {}             # built, not as of the snapshot; every entity, not the sample; no entity's own totals (an interval)
     q, chosen_groups = prepared_candidates(model, q, tables or {}, d, stored)
@@ -367,7 +372,8 @@ def _draft(model: Model, query: Query | dict[str, Any], tables: dict[str, str] |
     notes = [*extended, *own_notes(notes)]
     merge = _merges(model, q)
     r = Resolver(model, q.guards, q.period)
-    project = any(projects(r.ref(n)) for n in dict.fromkeys([*q.measures, *(m for m, _ in q.having)]))   # rows of cells not lived, marked
+    asked_for = [r.ref(n) for n in dict.fromkeys([*q.measures, *(m for m, _ in q.having)])]       # all of them: r holds their instances
+    project = any(projects(e) for e in asked_for)   # rows of cells not lived, marked
     # after the measures their intervals (a sample), then the flags: is_forecast, is_other, is_estimate, then the total flags (forecast and projected refuse
     # min_group's merge: is_forecast and is_estimate are the two that may stand together)
     chosen = tuple(col for _, col, _ in chosen_columns(model, q))       # the factors a forecast chose (`auto`)
@@ -457,6 +463,7 @@ def _draft(model: Model, query: Query | dict[str, Any], tables: dict[str, str] |
     notes += listed(model, q, known or {})        # a filter value not in a dimension's values the data profile holds
     labels: dict[str, tuple[tuple[float, str], ...]] = {k: lab for k in q.by if k in model.steps and (lab := step_labels(model.steps[k]))}
     labels |= {k: named for k in q.by if k in model.dimensions and (named := model.dimensions[k].bin_labels)}
+    rules = label_rules(model, q.by)
     probe = None if one_of_many else probe_of(model, q, tables or {}, d, statement, columns, merge, flags, known or {}, hoisted if hoisted is not None and hoisted.main else None)
     looked, sent = probe if probe is not None else (None, None)
     walked = walk(model, q)
@@ -471,7 +478,7 @@ def _draft(model: Model, query: Query | dict[str, Any], tables: dict[str, str] |
         notes.append(idle)
     notes += by_clocks_notes(model, q, walked)
     return Drafted(statement, sent, Compiled("", columns, tuple(notes), q.by, as_of, q.period, q.cohort, q.snapshot, q.anchor, q.entity, flags, labels,
-                                              tuple(dict.fromkeys(used)), looked, (), reads, added, moment, in_lives=in_lives, from_anchor=_from_anchor(model, q, walked), own_dated=own_dated(model, q, walked), compared=uses, lookups=lookups, entity_values=entity_values(model, q, walked, lambda m: [own_rows(model, x) for x in _bases(model, m) if x.fact]), parts=parts_read(model, q, walked), windows=own_days, lived=lives_read(model, q, walked, as_of), apart=apart, checks=row_checks(model, q, r, {n.code for n in notes}), told=columns_told(model, q, walked)))
+                                              tuple(dict.fromkeys(used)), looked, (), reads, added, moment, in_lives=in_lives, from_anchor=_from_anchor(model, q, walked), own_dated=own_dated(model, q, walked), compared=uses, lookups=lookups, entity_values=entity_values(model, q, walked, lambda m: [own_rows(model, x) for x in _bases(model, m) if x.fact]), parts=parts_read(model, q, walked), windows=own_days, lived=lives_read(model, q, walked, as_of), shifted=shifts_read(model, q, r, as_of), apart=apart, ends=_ends_read(model, walked), beside=read_beside(model, q, walked, as_of), checks=row_checks(model, q, r, {n.code for n in notes}), told=columns_told(model, q, walked), label_rules=rules), hoisted if one_of_many else None)
 
 
 def _reads(model: Model, q: Query, walked: list[Walked]) -> tuple[tuple[tuple[str, bool], ...], tuple[tuple[str, str], ...]]:
@@ -496,6 +503,11 @@ def _reads(model: Model, q: Query, walked: list[Walked]) -> tuple[tuple[tuple[st
                         and (i.window or not one_day)) or (f.interval and m.agg in ("sum", "avg")):      # intervals held at once add up
                     summed.append((f.of or f.name, m.name))
     return tuple(out.items()), tuple(dict.fromkeys(summed))
+
+
+def _ends_read(model: Model, walked: Sequence[Walked]) -> tuple[str, ...]:
+    """The facts of intervals whose rows' ends a measure reads: held on a day, ended, how long; not started."""
+    return tuple(dict.fromkeys(m.fact for w in walked for m in _bases(model, w.inst.measure) if m.fact and model.facts[m.fact].interval and m.on not in (None, "started")))
 
 
 def _in_lives(model: Model, q: Query, walked: Sequence[Walked]) -> tuple[str, ...]:
@@ -531,7 +543,8 @@ def _filter_pairs(q: Query) -> list[tuple[str, Allowed]]:
 def _padded(q: Query) -> list[tuple[str, str]]:
     """The text values of the request's filters that end with a space, each with its dimension, each once."""
     def values(a: Allowed) -> list[Any]:
-        return [*(a.one_of or ()), *(a.none_of or ()), *(a.between or ()), a.above, a.below]
+        return [*(a.one_of or ()), *(a.none_of or ()), *(a.between or ()), a.above, a.below,
+                *(w for m in a.texts if m.word in ("in", "not") for w in m.texts)]
     return list(dict.fromkeys((n, v) for n, a in _filter_pairs(q) for v in values(a) if isinstance(v, str) and v.endswith(" ")))
 
 
@@ -638,10 +651,24 @@ def rollup_sql(model: Model, name: str, as_of: dt.date | str | None = None, tabl
     of the table (DELETE, then INSERT); the rows without a date stay those of the last whole build.
     `name` may be a table of a stored sample (`samples`: tenth_orders): every row of the fact whose entity is in the
     sample, with `__as_of`."""
+    d = get_dialect(dialect)
+    return rollup_filled(kept(model, lambda t: standing(model, t, tables, d), d.name), name, as_of, tables, d, month)
+
+
+def rollup_filled(model: Model, name: str, as_of: dt.date | str | None, tables: dict[str, str] | None, d: DuckDB, month: str | None = None,
+                  enforced: Collection[str] = ()) -> str:
+    """`rollup_sql` of a model whose keys are read as a statement kept for later has them (kept.py); the keys it joins as they stand are named before it, but for those of
+    the tables whose key the database enforces."""
     if (found := stored_table(model, name)) is not None:
         if month is not None:
             raise QueryError(f"{name} is a table of a stored sample: it is built whole, not a month at a time")
-        return stored_sample_sql(model, *found, _day(model, as_of), tables or {}, get_dialect(dialect))
+        return stored_sample_sql(model, *found, _day(model, as_of), tables or {}, d)
+    sql, read = rollup_built(model, name, as_of, tables, d, month)
+    return relied([x for x in assumed(model, read, lambda t: standing(model, t, tables, d)) if x.rsplit(".", 1)[0] not in enforced]) + sql
+
+
+def rollup_built(model: Model, name: str, as_of: dt.date | str | None, tables: dict[str, str] | None, d: DuckDB, month: str | None = None) -> tuple[str, frozenset[str]]:
+    """The SELECT that fills a rollup, and what it reads (recorded.py)."""
     r, day = _rollup(model, name, as_of)
     dates: tuple[dt.date | None, dt.date | None] = (None, None)
     if month is not None:
@@ -651,16 +678,27 @@ def rollup_sql(model: Model, name: str, as_of: dt.date | str | None = None, tabl
             dates = month_bounds(month)
         except ValueError as e:
             raise QueryError(str(e)) from e
-    d = get_dialect(dialect)
-    b = _Builder(model, Query(r.measures, as_of=day), tables or {}, d)
-    rows = b.rollup_select_t(r, dates, day)
-    return d.finish(t.with_(rows, *b.mark_ctes_t(), *b.rollup_heads_t(r), *b.lookup_ctes_t()))
+    with recording_apart() as read:
+        b = _Builder(model, Query(r.measures, as_of=day), tables or {}, d)
+        rows = b.rollup_select_t(r, dates, day)
+        sql = d.finish(t.with_(rows, *b.mark_ctes_t(), *b.rollup_heads_t(r), *b.lookup_ctes_t()))
+    return sql, frozenset(read)
 
 
 def rollup_comment_sql(model: Model, name: str, as_of: dt.date | str | None = None, tables: dict[str, str] | None = None,
                        dialect: DialectLike = None) -> str:
     """The statement that writes the day a rollup was built as of into its table's comment (`__as_of=2026-03-19`), run
     after the table is built (a dbt post-hook): the engine then reads the days of every rollup in one query of the
-    catalog instead of a query per rollup."""
-    table, day = (name, _day(model, as_of)) if stored_table(model, name) else ((r := _rollup(model, name, as_of))[0].table, r[1])
-    return get_dialect(dialect).comment_on((tables or {}).get(table, table), f"__as_of={day.isoformat()}")
+    catalog instead of a query per rollup. It names the keys the rollup's SELECT reads one row per value too (`__one_row_per=campaigns.id`): where one of them
+    repeats in the data, only a rollup that says so is read (kept.py)."""
+    d = get_dialect(dialect)
+    return rollup_commented(kept(model, lambda t: standing(model, t, tables, d), d.name), name, as_of, tables, d)
+
+
+def rollup_commented(model: Model, name: str, as_of: dt.date | str | None, tables: dict[str, str] | None, d: DuckDB) -> str:
+    """`rollup_comment_sql` of a model as `rollup_filled` takes it."""
+    if stored_table(model, name):
+        return d.comment_on((tables or {}).get(name, name), comment(_day(model, as_of), ()))
+    r, day = _rollup(model, name, as_of)
+    once = read_once(model, rollup_built(model, name, day, tables, d)[1])
+    return d.comment_on((tables or {}).get(r.table, r.table), comment(day, once))

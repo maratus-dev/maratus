@@ -123,7 +123,7 @@ def written(backend: Any) -> str:
 
 
 def test_it_is_told_on_every_database(backend: Any, written: str):
-    """24 orders of one to four lines: 300 once, sum(o * (1 + o % 4)) = 750 by the lines; the freight split over them is right."""
+    """24 orders of one to four lines: 300 once, sum(o * (1 + o % 4)) = 744 by the lines; the freight split over them is right."""
     con = backend.duck if backend.other is None else getattr(backend.other, "con", None) or backend.other.client
     raw = {"tables": {"lines": {"source": written}}, "facts": {"sales": {"table": "lines", "date": "day"}},
            "measures": {n: {"fact": "sales", "agg": "sum", "expr": n} for n in ("amount", "freight", "share")}}

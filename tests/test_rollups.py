@@ -329,6 +329,9 @@ def test_the_day_a_rollup_was_built_as_of_is_read_from_its_comment(rolled, con, 
     tables = {**names, "orders_by_month": "rc_orders_by_month", "orders_by_day": "rc_no_such_table"}
     engine = Engine(ROLLED, tables=tables, con=target, dialect=backend.name)
     comment = engine.rollup_comment_sql("orders_by_month", "2026-03-18")      # another day than the column's: the comment is read
+    # ... and the keys the rollup's SELECT reads one row per value, whose columns an engine with a connection knows the types of (kept.py)
+    assert " __one_row_per=campaigns.campaign_id" in comment
+    comment = comment.replace(" __one_row_per=campaigns.campaign_id", "")
     assert comment == {"clickhouse": "ALTER TABLE rc_orders_by_month MODIFY COMMENT '__as_of=2026-03-18'",
                        "mssql": "DECLARE @s sysname = SCHEMA_NAME(); IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND "
                                 "major_id = OBJECT_ID(N'rc_orders_by_month') AND minor_id = 0 AND name = N'MS_Description') EXEC "

@@ -22,6 +22,7 @@ from .calcs_smooth import Run, recursive
 from .calcs_streak import mark_reads
 from .dialect import DuckDB
 from .errors import Conflict
+from .filter_dates import twice_cut_notes
 from .filter_disjoint import disjoint_notes
 from .filtered_totals import filtered_total_notes, own_total_notes
 from .formula import parse_reference
@@ -30,7 +31,7 @@ from .known import known_tables
 from .model import COHORT, PERIOD, Model
 from .noise_small import Small
 from .notes import Note
-from .orphans import LIFTED, Hoisted, fact_orphan_hops
+from .orphans import LIFTED, Hoisted, fact_orphan_hops, filters_read
 from .others import kept_groups, merged_groups, others_note, tied_at_cut
 from .projected_totals import columns_t as summed_columns
 from .request import ESTIMATE, FEW, FORECAST, OTHER, WHOLE, Query, RollupUse, is_flag
@@ -50,7 +51,7 @@ from .statement_tail import rows_again, shaped, windows_over_rows
 from .statement_total_rows import stored_total_notes
 from .statement_types import Drill
 from .statement_versions import version_notes
-from .statement_warned import count_warnings
+from .statement_warned import count_warnings, limit_tied
 from .survival import Chains, blank_estimates, projection
 from .totals import NotOneScan, _marks, _merges, _one_scan, _order, mark_t
 from .weights import allocated_notes, check_allocated, whole_notes
@@ -139,6 +140,8 @@ def _statement(model: Model, q: Query, tables: dict[str, str], dialect: DuckDB, 
     check_periods(b, q, r)
     noisy = q.intervals is not None and (info is None or told is not None)     # intervals from the entities' own totals (builder/noise.py), the
     b.counting = q.marked or (hoisted is not None and q.intervals is not None and q.bootstrap is None and q.sample is None)
+    b.guests = b.named_guests(list(r.insts)) if noisy else frozenset()
+    b.gaps_told = hoisted is not None and b.d.counts_orphans and q.sample is None and model.trial is None and not q.influence
     b.scaling, b.grouped = scaling, info is not None                          # sample's in them; an inner statement's: asked for its units
     squares = b.squares(exprs, r.insts) if info is None and not noisy else {}    # a sampled answer: the measures with an interval
     moments = b.moments(squares)                           # ... and the moments of each cell's entities (is_few_sampled)
@@ -180,8 +183,13 @@ def _statement(model: Model, q: Query, tables: dict[str, str], dialect: DuckDB, 
         # every measure is counted outside the breakdown or the filters: the rows are those of the same measures without that
         # (without a window by a step of life or of the clock too: by those it is not counted, keys_refused)
         windows = not b.merged and not any(k.kind in ("life", "clock") for k in b.by)
-        for s in dict.fromkeys(_plain(i, windows, lifted=b.lifted) for i in makers):
+        plain: dict[Inst, Inst] = {}           # the instance whose rows they are -> the first of those asked it stands for
+        for i in makers:
+            plain.setdefault(_plain(i, windows, lifted=b.lifted), i)
+        for s, i in plain.items():
             if s not in insts:
+                if why := b.rows_refused(s, i):
+                    raise Conflict(f"{_show(i)}: {why}")
                 insts[s] = f"r{len(insts)}"
                 if b.nest(s):
                     nests.append(s)
@@ -264,6 +272,8 @@ def _statement(model: Model, q: Query, tables: dict[str, str], dialect: DuckDB, 
     version_notes(b, live, bool(merge), whole)
     stored_total_notes(b, live, whole)
     disjoint_notes(b, [*live, *nests])
+    filters_read(b, live)
+    twice_cut_notes(b, live)
     if ctx is None or ctx.split is None:         # the whole of a split is cut by the filters as its parts are, on purpose
         filtered_total_notes(b, exprs, r.insts)
     if not whole and info is None:
@@ -390,6 +400,9 @@ def _statement(model: Model, q: Query, tables: dict[str, str], dialect: DuckDB, 
         beside.set("expressions", [*beside.expressions, *(t.alias(x, s.column) for s, x in marks)])
         beside.set("joins", [*(beside.args.get("joins") or []), *marked])
         hoisted.withs, hoisted.recursive, hoisted.main, hoisted.small = withs, folded, shape(beside, [s.column for s, _ in marks]), [s for s, _ in marks]
+    if tally is not None and hoisted is None and q.limit and order:
+        uncut = shape(main.copy())
+        limit_tied(parts, uncut, order, bool(merge))
     if withs:
         t.with_(main, *withs, recursive=folded)
         if tally is not None and not tally.aside:

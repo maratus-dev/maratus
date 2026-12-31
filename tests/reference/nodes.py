@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 import re
 from dataclasses import replace
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from maratus.model import Model
@@ -64,7 +66,7 @@ def plain(i: Inst, windows: bool, lifted: bool = False) -> Inst:
     """The instance without @total and @ignore, its ranking instance too; without its window either when `windows` is false (the
     model's small groups are merged: a window makes no rows). `lifted`: the rows are those without `period`, so @ignore(period) stays."""
     trim = (i.trim[0], plain(i.trim[1], windows, lifted)) if i.trim else None
-    return Inst(i.measure, i.filters, i.life, trim, i.shift, per=i.per, window=i.window if windows else None, cut=i.cut, anchor=i.anchor, version=i.version,      # no @total, @ignore
+    return Inst(i.measure, i.filters, i.life, trim, i.shift, per=i.per, window=i.window if windows else None, cut=i.cut, anchor=i.anchor, version=i.version, parallel=i.parallel,      # no @total, @ignore
                 pool=plain(i.pool, windows, lifted) if i.pool else None, ignore=frozenset({"period"} & set(i.ignore)) if lifted else frozenset())
 
 
@@ -159,8 +161,8 @@ def split_by(grain: str, shift: tuple[int, str]) -> bool:
     nested measure are then the periods of the rows' dates before it."""
     n, unit = shift
     if unit in FIXED:
-        return not (grain == "day" or (grain == "week" and (unit != "day" or n % 7 == 0)))
-    if grain in ("day", "week") or unit == "retail_year":
+        return not (grain == "day" or (grain in ("week", "retail_week") and (unit != "day" or n % 7 == 0)))
+    if grain in ("day", "week") or grain.startswith("retail_") or unit == "retail_year":
         return True
     size = {"month": 1, "quarter": 3, "year": 12, "fiscal_quarter": 3, "fiscal_year": 12}
     return n * size[unit] % size[grain] != 0
@@ -247,16 +249,23 @@ def steady(m: Model, ref: str, v: Any) -> Any:
 
 def binned(edges: Any, v: Any) -> Any:
     """The lower edge of the bin a value falls in; below the first edge, minus infinity; empty, none. Bins of one width
-    (EvenBins): first + width * floor((v - first) / width), every multiple of the width without a first edge."""
+    (EvenBins): first + width * floor((v - first) / width), every multiple of the width without a first edge. Worked out in decimals, on the digits the
+    value is written with; one that lies less than half a millionth (of bins narrower than 1, of the narrowest) below an edge is on it."""
     if not edges or v is None:
         return v
+    exact = lambda x: Decimal(repr(x)) if isinstance(x, float) else Decimal(x)
+    if isinstance(v, float) and not math.isfinite(v):
+        return v if isinstance(edges, tuple) and v < 0 else edges[-1] if isinstance(edges, tuple) else v
+    at, half = exact(v), Decimal("0.0000005")
     if isinstance(edges, tuple):
-        return next((b for b in reversed(edges) if v >= b), float("-inf"))
-    first, width = edges.first, edges.width
-    if first is not None and v < first:
+        steps = [exact(b) - exact(a) for a, b in itertools.pairwise(edges)] or [abs(exact(edges[0])) or Decimal(1)]
+        return next((b for b in reversed(edges) if at >= exact(b) - half * min(Decimal(1), *steps)), float("-inf"))
+    first, width = exact(edges.first or 0), exact(edges.width)
+    at += half * min(Decimal(1), width)
+    if edges.first is not None and at < first:
         return float("-inf")
-    k = math.floor((v - (first or 0)) / width)
-    return (first or 0) + k * width
+    edge = first + width * ((at - first) / width).to_integral_value(ROUND_FLOOR)
+    return int(edge) if isinstance(v, int) and edge == int(edge) else float(edge)
 
 
 def simple(m: Model, ref: str) -> bool:

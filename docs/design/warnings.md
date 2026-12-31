@@ -38,6 +38,12 @@ count of the whole would be a second query.
 totals row, and the matching mix effect -160.7 against 0. The total stays the formula at its level, as in DAX, where the analyst who wants the sum writes
 SUMX over the grades (here a nested measure with `agg: rate` or `agg: mix`, docs/design/change.md); the note compares the two numbers of the answer, as ROWS_ABOVE_TOTAL does. A share alone, or times a number, adds up to its total.
 
+## Rounded rows beside a rounded total (`TOTAL_ROUNDED`)
+
+Revenue in whole euros by country and channel adds up to 927,142 and its total says 927,141. Both are right (docs/design/rounding.md, decision 4), and the first reader with a calculator
+reports a bug. The note is said when the two numbers of the answer differ, for a sum only: the rows of an average were never to be added up. A difference larger than the rounding of
+the rows can make is something else, and is not explained by this note.
+
 ## A sum of distinct counts (`DISTINCT_SUMMED`)
 
 Reach per day added up gave 13.3 M for 6.1 M people. `running(reach)` had its note (`RUNNING_NOT_ADDITIVE`), the nested sum had none. The sum may be
@@ -72,11 +78,24 @@ q (n - 1), is compared in whole numbers (q as a fraction): 0.07 * 100 in floats 
 "The three best rooms" where the third has as much as two others. Power BI's TOPN returns all of them, more rows than asked; SQL's LIMIT, Cube and this engine keep the
 number and break the tie, here by the keys of `by`. The number of rows is what a caller of `limit` relies on, so the tie is said, not kept. The statement `run`
 sends reads 1000 rows past the limit and counts there: the database's top-n sort stays one, where a window over every row of a large answer would not. A `sort`
-by keys alone has no note: cutting a list in the order of its names hides no equal value. With total rows `limit` cuts inside one of the statements
-stacked, and nothing is counted.
+by keys alone has no note: cutting a list in the order of its names hides no equal value. With a totals row `limit` cuts inside one of the statements
+stacked: that one is asked again for the 1000 rows past its limit, over the CTEs the answer has. With subtotals, which `limit` counts the breakdown's rows among, nothing is counted.
 
 ## A like-for-like column beside a plain one (`SAME_ENTITIES_PARTLY`)
 
 `register@same_entities(-121, day)` counts the schools that report on both days, `students@shift(-121, day)` beside it every school of the snapshot: 947,370 and
 1,079,253, a gap that reads as a change. The word stands on one measure and cuts that one, as a filter argument of DAX's CALCULATE does, so nothing is cut silently in the
 other. Said for another fact with entities only: two measures of one fact, one of them like for like, are the comparison itself (who is missing is their difference).
+
+## The same days by two dates (`PERIOD_CUTS_TOO`)
+
+"Tickets opened in April that were ever on hold", asked as `filters: {opened_on: April}` and `period: April`, is 1,366 for 1,529 on the incident log of `bench/support`:
+`period` cuts the changes by the day of the change, so a ticket put on hold in May is lost. Three of three runs of an assistant wrote both. The answer is what the request
+says, so no number changes. Said only when the two spans are the same days: opened in April and changed in May is a question of its own. Not said of `cohort` beside
+`period`, a common question ("this April's revenue of the customers of April") whose words name both.
+
+## The order of the notes
+
+An answer about cohorts had up to seven notes in the order the statement was built, and a reader stopped before the one that mattered. `engine/notes.py` puts first what makes
+a number wrong or loses rows (a repeated key, a sum repeated, a filter that matches nothing), then what is not final (`DATA_ENDS`, `PARTLY_LIVED`), then the rest, then how a
+number is read where nothing is wrong with it (`AFTER_AS_OF`, `NOT_RANKED`, `STATE_DAY`). Within a group the order is as before.

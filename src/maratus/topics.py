@@ -16,7 +16,7 @@ from .formula_words import SCALARS, called, told
 from .limits import MAX_LIMIT
 from .model import Model
 from .model.lives import has_events
-from .request_schema import MEASURE, NAME, SORT_PAIR, SPAN, anchors, lives, relative_period, request_schema, value_forms
+from .request_schema import MEASURE, NAME, SORT_PAIR, SPAN, anchors, lives, relative_period, request_schema, text_forms, value_forms
 
 TopicName = Literal["modifiers", "formulas", "cohorts", "funnels", "define", "layout", "noise", "forecasts", "experiments", "chart", "data", "speed"]
 
@@ -84,7 +84,7 @@ def short_schema(model: Model, *of: TopicName) -> dict[str, Any]:
     extra = {k: v for name in of for k, v in topic(model, name).get("keys", {}).items()}
     return {
         "type": "object", "additionalProperties": False, "required": ["measures"],
-        "$defs": {"values": value_forms(),
+        "$defs": {"values": value_forms(), "texts": text_forms(),
                   "conditions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/values"}, "minProperties": 1, "properties": {
                       j: {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/conditions"}} for j in ("or", "and")}}},
         "properties": {**_short_keys(model), **extra}}
@@ -111,7 +111,7 @@ def _short_keys(model: Model) -> dict[str, Any]:
         "period": {"anyOf": [SPAN, relative_period(model)], "description": "the days counted; all when absent. Relative words count back from as_of; write dates when the user names them"},
         **({"cohort": {"anyOf": [SPAN, relative_period(model)], "description": f"which cohorts to count, by the day the life of {who} started: written as `period`, not a filter on "
                                                                                "cohort_month"}} if ent and lives(model) else {}),
-        "filters": {"$ref": "#/$defs/conditions", "description": "dimension (or calendar key) -> a value, a list, or {in, not, between, gt, lt, starts_with, empty}, all of them to hold: "
+        "filters": {"$ref": "#/$defs/conditions", "description": "dimension (or calendar key) -> a value, a list, or {in, not, between, gt, contains, empty ...}, all to hold: "
                                                                  "{\"country\": [\"DE\", \"FR\"], \"status\": {\"not\": \"refunded\"}, \"age\": {\"between\": [18, null]}, \"month\": \"2026-03\", "
                                                                  "\"or\": [{\"plan\": \"pro\"}, {\"channel\": \"paid\"}]}. Look the spelling up with `values` first"
                                                                  + ("; a parameter of the catalog is chosen here, one value" if model.parameters else "")},

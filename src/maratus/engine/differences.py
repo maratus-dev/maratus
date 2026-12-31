@@ -11,6 +11,7 @@ from ..difference import Decomposition, compile_difference, difference_rows
 from ..difference_side import Sides, compile_difference_rows, side_rows
 from ..drill import CHANGE, SHARE, SIZE, changes_note, changes_request
 from ..drivers import MAX_DIMENSIONS, MAX_GROUPS, MIN_SHARE, checked, search
+from ..key_labels import labels_of
 from ..model import Model
 from ..orphans import counted_joins
 from ..outside import Reading, compile_difference_sql, difference_sql_rows, read_sql
@@ -61,7 +62,7 @@ class Differences(Answers):
         with recording() as read, counted_joins() as joins:
             b = self.compile_difference(start, end, con, split)
         columns, rows, notes = difference_rows(b, self._rows(b.sql, con))
-        return Result(columns, rows, (*notes, *self._read(read, joins)), b.sql, b.keys, {"start": start, "end": end}, None, None, b.flags, b.labels)
+        return Result(columns, rows, (*notes, *self._read(read, joins)), b.sql, b.keys, {"start": start, "end": end}, None, None, b.flags, labels_of(b.labels, b.label_rules, columns, rows))
 
     def read_sql(self, sql: str, con: Any = None, dialect: str = "duckdb", as_of: Any = None, extended: bool = True) -> Reading:
         """Another tool's query read as a request of this model: the request, and what the query counts otherwise (the
@@ -80,7 +81,7 @@ class Differences(Answers):
         with recording() as tables_read, counted_joins() as joins:
             reading, b, sql_ = compile_difference_sql(self.model, sql, request, con, self.tables, dialect, self.built(con), extended)
         columns, rows, notes = difference_sql_rows(reading, b, self._rows(sql_, con))
-        return Result(columns, rows, (*notes, *self._read(tables_read, joins)), sql_, b.keys, {"sql": sql, "request": request}, None, None, b.flags, b.labels)
+        return Result(columns, rows, (*notes, *self._read(tables_read, joins)), sql_, b.keys, {"sql": sql, "request": request}, None, None, b.flags, labels_of(b.labels, b.label_rules, columns, rows))
 
     def _duck(self, con: Any, what: str) -> Any:
         if self.dialect.name != "duckdb":

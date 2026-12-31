@@ -65,8 +65,9 @@ the day of their latest rows); the note `AS_OF_DATA` names it and the facts that
 `filters` take a list of values (`{"country": ["DE", "FR"]}`) or a mapping: `{"country": {"not": ["DE"]}}` (rows
 without a country are kept, as in Looker, Tableau and Power BI; add `"empty": false` to drop them),
 `{"amount": {"between": [10, 100]}}` (closed; `null` leaves a side open), `{"amount": {"gt": 500}}` and `lt` (strict,
-as Cube's `gt` and `lt`), `{"buy_potential": {"starts_with": "Unknown"}}` (SQL's `LIKE 'Unknown%'`, case as written; a
-list: one of them), `{"country": {"empty": true}}`. The parts of
+as Cube's `gt` and `lt`; `gte` and `lte` take the value in), `{"buy_potential": {"starts_with": "Unknown"}}`, `ends_with`
+and `contains` (SQL's `LIKE '%text%'`, case as written, with `%` and `_` as letters; a list: one of them; with
+`"case_sensitive": false` beside them, or beside `in` and `not`, whatever the case), `{"country": {"empty": true}}`. The parts of
 one mapping must all hold; `"every": true` among them asks it of each value of a row that has several (through a
 [bridge](tables.md#roles-joins-and-bridges)).
 

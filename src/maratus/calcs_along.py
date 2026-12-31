@@ -2,8 +2,8 @@
 "Along which key"; SEMANTICS section 5).
 
 One rule for all of them: the finest key of the date, and a key it tells (by month its quarter, its year, its number in the year) is a label of the
-row, no series of its own: `running(x)` by [year, month] is `running(x)` by month, in whichever order the keys stand. A calculation restarts on a
-label only when it names it (`running(x, year)`). Two keys may tell the finest period together (year and month_of_year the month, month and
+row, no series of its own: `running(x)` by [year, month] is `running(x)` by month, in whichever order the keys stand. So with the steps of one life and
+the keys of one axis (by the month of life its quarter). A calculation restarts on a label only when it names it (`running(x, year)`). Two keys may tell the finest period together (year and month_of_year the month, month and
 day_of_month the day): it is the one they go along, computed from the two (`together`)."""
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from sqlglot import exp
 
 from . import sqltree as t
 from .dialect import DuckDB
-from .model import Calendar
+from .model import Calendar, Unit
 from .notes import Note
 from .request_keys import Key, KeyKind, tells
 
@@ -85,15 +85,30 @@ def start_t(x: Together, at: Callable[[int], exp.Expr], by: Sequence[Key], d: Du
                   d.plus_t(d.trunc_t("month", d.shift_t(t.fresh(c), 6, "day")), t.minus(p, t.lit(1))))
 
 
+def finest(by: Sequence[Key], among: Sequence[int], cal: Calendar) -> list[int]:
+    """Of the keys at the positions `among`, those that no other of them tells; of two that tell each other (the same periods under two names) the first."""
+    beside = cohorts(by)
+
+    def told(i: int, j: int) -> bool:
+        return tells(by[i], by[j], cal, beside)
+    return [j for j in among if not any(i != j and told(i, j) and (i < j or not told(j, i)) for i in among)]
+
+
+def cohorts(by: Sequence[Key]) -> list[Unit]:
+    """The periods of the cohort keys of `by`: where the lives of a row start."""
+    return [k.grain for k in by if k.kind == "cohort"]
+
+
 def dated(by: Sequence[Key], cal: Calendar) -> list[int]:
-    """The positions of the keys a row's place in time is read from: the first step of life or axis, else the calendar keys of the rows' date that no
-    other one tells, else the cohort keys. One, or none, or several that cut each other (week and month)."""
+    """The positions of the keys a row's place in time is read from: the steps of life, or the keys of the axis, whichever stands first, else the
+    calendar keys of the rows' date, else the cohort keys: of them those that no other one tells. One, or none, or several that cut each other (week and month)."""
     for kinds in KINDS:
         found = [j for j, k in enumerate(by) if k.kind in kinds]
-        if found and kinds[0] == "life":
-            return found[:1]
-        if found:       # two keys that tell each other (the same periods under two names): the first
-            return [j for j in found if not any(i != j and tells(by[i], by[j], cal) and (i < j or not tells(by[j], by[i], cal)) for i in found)]
+        if found and kinds[0] == "life":        # another axis counts from another date: its keys are series
+            one = by[found[0]]
+            found = [j for j in found if by[j].kind == one.kind and (one.axis is None or (by[j].axis or ("",))[0] == one.axis[0])]
+        if found:
+            return finest(by, found, cal)
     return []
 
 
@@ -104,14 +119,18 @@ def along(by: Sequence[Key], cal: Calendar) -> int | None:
 
 def series(by: Sequence[Key], at: int, cal: Calendar) -> list[int]:
     """The positions of the keys whose values are series of their own along the key at `at`: every other key but its labels."""
-    return [i for i, k in enumerate(by) if i != at and not tells(by[at], k, cal)]
+    return [i for i, k in enumerate(by) if i != at and not tells(by[at], k, cal, cohorts(by))]
 
 
 def cut(by: Sequence[Key], cal: Calendar, word: str) -> str | None:
     """Why a calculation has no one key to go along: two periods that cut each other, or a time of the day for a payback."""
     at = dated(by, cal)
     if len(at) > 1:
-        return f"{word}(...) goes along one period, and {' and '.join(by[j].name for j in at)} cut each other: leave one of them in `by`"
+        names = " and ".join(by[j].name for j in at)
+        if any(isinstance(by[j].step, str) for j in at) and not any(isinstance(by[j].step, (int, tuple)) for j in at):
+            return (f"{word}(...) goes along one step of life, and {names} cut each other: which quarter a month of life is in depends on the month the life "
+                    f"starts in; leave one of them in `by`, or add cohort_month to it")
+        return f"{word}(...) goes along one period, and {names} cut each other: leave one of them in `by`"
     if word == "payback" and at and by[at[0]].kind == "clock":
         return f"payback(...) along {by[at[0]].name} is not built: it gives the first period of a date (day, week, month)"
     return None
