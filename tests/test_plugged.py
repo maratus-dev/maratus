@@ -73,7 +73,7 @@ def test_with_no_such_package_nothing_changes(monkeypatch, capsys):
     with pytest.raises(SystemExit) as end:
         main(["lint"])
     said = capsys.readouterr().err
-    assert end.value.code == 2 and all(f"'{c}'" in said for c in COMMANDS)
+    assert end.value.code == 2 and all(c in said for c in COMMANDS)  # Python 3.12.16 writes them without quotes
     with pytest.raises(SystemExit):
         main(["--help"])
     assert "installed packages" not in capsys.readouterr().out
